@@ -1,6 +1,10 @@
 """SmarkV command line.
 
   smarkv setup                 first-run wizard
+  smarkv start                 open the chat app in your browser
+  smarkv ask "question"        quick answer in the terminal
+  smarkv bench                 find the fastest settings for this computer
+  smarkv engine install        install the llama.cpp engine
   smarkv doctor                what can this computer do?
   smarkv models list           models, installed or not, and whether they fit
   smarkv models download ID    download + verify a model
@@ -13,7 +17,8 @@ from __future__ import annotations
 
 import typer
 from rich.console import Console
-from rich.progress import BarColumn, DownloadColumn, Progress, TextColumn, TimeRemainingColumn
+from rich.progress import (BarColumn, DownloadColumn, Progress, TextColumn, TimeRemainingColumn,
+                           TransferSpeedColumn)
 from rich.table import Table
 
 from smarkv import __version__, budget, config, hardware, paths
@@ -23,7 +28,9 @@ app = typer.Typer(help="SmarkV: teach your AI, let it teach you.", no_args_is_he
 models_app = typer.Typer(help="Manage model files.", no_args_is_help=True)
 config_app = typer.Typer(help="View or change settings.", no_args_is_help=True)
 app.add_typer(models_app, name="models")
+engine_app = typer.Typer(help="The AI engine (llama.cpp).", no_args_is_help=True)
 app.add_typer(config_app, name="config")
+app.add_typer(engine_app, name="engine")
 
 console = Console()
 
@@ -105,18 +112,14 @@ def _download_one(cfg: config.Config, m: catalog.ModelEntry, yes: bool) -> bool:
         console.print("Skipped.")
         return False
     try:
-        with _hash_progress(m) as p:
-            task = p.add_task("Verifying", total=m.size_bytes, visible=False)
-
-            def on_hash(n: int) -> None:
-                p.update(task, advance=n, visible=True)
-
-            console.print("Downloading (resumes if interrupted)...")
-            store.download(cfg.models_path, m, progress=on_hash)
+        with Progress(TextColumn(f"{m.id}"), BarColumn(), DownloadColumn(), TransferSpeedColumn(),
+                      TimeRemainingColumn(), console=console, transient=True) as p:
+            task = p.add_task("", total=m.size_bytes)
+            store.download(cfg.models_path, m, progress=lambda n: p.update(task, advance=n))
     except (store.VerifyError, OSError) as e:
         console.print(f"[red]✗ {m.id}: {e}[/]")
         return False
-    except Exception as e:  # network / hub errors
+    except Exception as e:  # unexpected network errors
         console.print(f"[red]✗ {m.id}: download failed: {e}[/]")
         return False
     console.print(f"[green]✓[/] {m.id} downloaded and verified.")
@@ -188,6 +191,9 @@ def config_show() -> None:
     t.add_row("vram_reserve_mb", str(cfg.vram_reserve_mb), f"{cfg.vram_reserve_mb}MB")
     t.add_row("models_dir", cfg.models_dir or "", str(cfg.models_path))
     t.add_row("cpu_threads", str(cfg.cpu_threads), str(cfg.cpu_threads or hardware.default_threads(hw)))
+    t.add_row("idle_unload_minutes", str(cfg.idle_unload_minutes),
+              f"{cfg.idle_unload_minutes} min" if cfg.idle_unload_minutes else "never")
+    t.add_row("port", str(cfg.port), f"http://127.0.0.1:{cfg.port}")
     console.print(t)
     console.print(f"Config file: {paths.config_file()}")
 
@@ -215,6 +221,9 @@ def setup(yes: bool = typer.Option(False, "--yes", "-y", help="Download everythi
     picks = [m for m in catalog.for_profile(prof) if budget.plan_fit(m, hw, cfg).verdict != "no"]
     total = sum(m.size_bytes for m in picks if not store.is_installed(cfg.models_path, m)) / catalog.GB
 
+    if not _engine_install(hw, yes):
+        raise typer.Exit(1)
+
     console.print(f"\n[bold]Starter models for '{prof}':[/] " + ", ".join(m.id for m in picks))
     if total == 0:
         console.print("[green]✓ All starter models are installed. You're ready.[/]")
@@ -226,3 +235,106 @@ def setup(yes: bool = typer.Option(False, "--yes", "-y", help="Download everythi
     console.rule("[green]Done" if ok else "[red]Some downloads failed, run `smarkv setup` again to retry")
     if not ok:
         raise typer.Exit(1)
+    console.print("Next: [bold]smarkv bench[/] (finds the fastest settings, ~5 min), then [bold]smarkv start[/]")
+
+
+# --- engine / chat -------------------------------------------------------------------
+
+def _engine_install(hw: hardware.Hardware, yes: bool) -> bool:
+    from smarkv.engine import runtime
+
+    build = "cuda" if hw.best_gpu else "cpu"
+    if runtime.find_server(build):
+        console.print(f"[green]✓[/] Engine installed (llama.cpp {runtime.LLAMA_CPP_VERSION}, {build}).")
+        return True
+    size = runtime.total_download_size(build) / catalog.GB
+    console.print(f"\n[bold]AI engine:[/] llama.cpp {runtime.LLAMA_CPP_VERSION} ({build} build, {size:.1f}GB, MIT license)")
+    if not yes and not typer.confirm("Download it?", default=True):
+        return False
+    try:
+        with Progress(TextColumn("Engine"), BarColumn(), DownloadColumn(), TransferSpeedColumn(), TimeRemainingColumn(),
+                      console=console, transient=True) as p:
+            task = p.add_task("", total=runtime.total_download_size(build))
+            runtime.install(build, progress=lambda n: p.update(task, advance=n))
+    except Exception as e:
+        console.print(f"[red]✗ Engine install failed: {e}[/]")
+        return False
+    console.print("[green]✓[/] Engine installed and verified.")
+    return True
+
+
+@engine_app.command("install")
+def engine_install(yes: bool = typer.Option(False, "--yes", "-y")) -> None:
+    """Download the prebuilt llama.cpp engine (GPU build if you have an NVIDIA GPU)."""
+    if not _engine_install(hardware.detect(), yes):
+        raise typer.Exit(1)
+
+
+@app.command()
+def bench(model_id: str = typer.Argument(None, help="Model to test (default: the brain)")) -> None:
+    """Try different ways to run the model on this computer and keep the fastest (~5 min)."""
+    from smarkv.engine import bench as bench_mod
+
+    try:
+        bench_mod.run(model_id, log=console.print)
+    except (RuntimeError, KeyError) as e:
+        console.print(f"[red]{e}[/]")
+        raise typer.Exit(1)
+
+
+@app.command()
+def ask(
+    question: str,
+    level: str = typer.Option("auto", "--level", "-l", help="auto, instant, normal, deep or max"),
+    show_thinking: bool = typer.Option(False, "--think", help="Print the model's thinking too"),
+) -> None:
+    """Ask one question in the terminal."""
+    from smarkv.engine import chat as chat_engine
+    from smarkv.engine.effort import LEVELS
+    from smarkv.engine.governor import Governor
+
+    if level != "auto" and level not in LEVELS:
+        console.print(f"[red]Unknown level '{level}'[/]")
+        raise typer.Exit(1)
+    gov = Governor(idle_unload_s=0)
+    failed = False
+    try:
+        for ev in chat_engine.run(gov, [{"role": "user", "content": question}], level):
+            k = ev["type"]
+            if k == "decision":
+                console.print(f"[dim]{LEVELS[ev['level']].icon} {ev['level']} ({', '.join(ev['reasons'])})[/]")
+            elif k == "status":
+                console.print(f"[dim]{ev['text']}[/]")
+            elif k == "thinking" and show_thinking:
+                console.print(ev["text"], end="", style="dim", markup=False, highlight=False)
+            elif k == "content":
+                console.print(ev["text"], end="", markup=False, highlight=False)
+            elif k == "stats":
+                extra = f", speculation hit {ev['draft_accept']:.0%}" if "draft_accept" in ev else ""
+                console.print(f"\n[dim]{ev['tokens_per_sec']} tok/s, {ev['tokens']} tokens, {ev['seconds']}s{extra}[/]")
+            elif k == "error":
+                console.print(f"[red]{ev['text']}[/]")
+                failed = True
+    finally:
+        gov.shutdown()
+    if failed:
+        raise typer.Exit(1)
+
+
+@app.command()
+def start(
+    port: int = typer.Option(0, help="Port (default from config: 8800)"),
+    no_browser: bool = typer.Option(False, "--no-browser", help="Don't open the browser"),
+) -> None:
+    """Start the SmarkV chat app and open it in your browser."""
+    import threading
+    import webbrowser
+
+    import uvicorn
+
+    port = port or config.load().port
+    url = f"http://127.0.0.1:{port}"
+    console.print(f"[bold]SmarkV[/] running at [link={url}]{url}[/]  (Ctrl+C to stop)")
+    if not no_browser:
+        threading.Timer(1.5, lambda: webbrowser.open(url)).start()
+    uvicorn.run("smarkv.web.app:app", host="127.0.0.1", port=port, log_level="warning")

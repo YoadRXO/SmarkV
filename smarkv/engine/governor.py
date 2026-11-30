@@ -1,0 +1,163 @@
+"""The resource governor.
+
+- Keeps at most ONE heavy model loaded (swaps when another is needed).
+- Refuses to load anything that would go over the RAM limit.
+- Unloads the model after it sits idle, so idle SmarkV uses almost nothing.
+- Reports live RAM / VRAM / CPU use.
+- Picks which model answers each effort level, avoiding needless swaps.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from dataclasses import dataclass
+
+import psutil
+
+from smarkv import budget, config, hardware
+from smarkv.engine import launch, runtime
+from smarkv.engine.effort import LEVELS, Level
+from smarkv.engine.server import LlamaServer, ServerError
+from smarkv.models import catalog, store
+
+GB = 1024**3
+
+
+class GovernorError(RuntimeError):
+    pass
+
+
+@dataclass
+class Stats:
+    ram_used_gb: float          # SmarkV processes only
+    ram_system_free_gb: float
+    ram_limit_gb: float
+    vram_used_gb: float
+    vram_total_gb: float
+    cpu_percent: float
+    loaded: str | None
+    idle_seconds: float
+
+
+class Governor:
+    def __init__(self, idle_unload_s: float | None = None):
+        self.cfg = config.load()
+        self.hw = hardware.detect(self.cfg.models_path)
+        self.binary = runtime.find_server()
+        self.server: LlamaServer | None = None
+        self.model: catalog.ModelEntry | None = None
+        self.last_used = time.monotonic()
+        self.idle_unload_s = idle_unload_s if idle_unload_s is not None else self.cfg.idle_unload_minutes * 60
+        self.lock = threading.RLock()
+        self.busy = 0
+        self._stop = threading.Event()
+        self._watcher = threading.Thread(target=self._watch, daemon=True)
+        self._watcher.start()
+
+    # --- which model -----------------------------------------------------------
+
+    def installed(self, role: str) -> catalog.ModelEntry | None:
+        for m in catalog.load_catalog():
+            if m.role == role and store.is_installed(self.cfg.models_path, m):
+                if budget.plan_fit(m, self.hw, self.cfg).verdict in ("fast", "ok"):
+                    return m
+        return None
+
+    def model_for(self, level: Level) -> tuple[catalog.ModelEntry, Level]:
+        """Choose the model for a level. Returns (model, level actually used)."""
+        brain, fast = self.installed("brain"), self.installed("instant")
+        if level.role == "instant":
+            # The brain without thinking is also fast: never swap it out just for "hi".
+            if self.model and self.model.role == "brain":
+                return self.model, level
+            if fast:
+                return fast, level
+            if brain:
+                return brain, level
+        else:
+            if brain:
+                return brain, level
+            if fast:  # weaker machine / brain not downloaded: best effort with the fast model
+                return fast, level
+        raise GovernorError("No model installed. Run `smarkv setup` first.")
+
+    # --- loading ---------------------------------------------------------------
+
+    def ensure(self, model: catalog.ModelEntry, on_status=None) -> LlamaServer:
+        with self.lock:
+            self.last_used = time.monotonic()
+            if self.server and self.server.running and self.model and self.model.id == model.id:
+                return self.server
+            if self.binary is None:
+                raise GovernorError("The engine is not installed. Run `smarkv engine install`.")
+            self.unload()
+
+            fit = budget.plan_fit(model, self.hw, self.cfg)
+            avail = psutil.virtual_memory().available / GB
+            if fit.ram_gb > avail * 1.15:  # mmap lets the OS page cache absorb a little
+                raise GovernorError(
+                    f"Not enough free RAM for {model.id}: needs ~{fit.ram_gb:.1f}GB, "
+                    f"{avail:.1f}GB free. Close some apps and try again.")
+
+            plan = launch.plan_for(model, self.hw, self.cfg)
+            if on_status:
+                on_status(f"Loading {model.title}...")
+            server = LlamaServer(self.binary, plan, model.id)
+            try:
+                server.start()
+            except ServerError:
+                if plan.spec != "draft":
+                    raise
+                # Retry with free n-gram speculation instead of the draft model (it may not fit).
+                plan.spec, plan.draft_path = "ngram", None
+                server = LlamaServer(self.binary, plan, model.id)
+                server.start()
+            self.server, self.model = server, model
+            return server
+
+    def unload(self) -> None:
+        with self.lock:
+            if self.server:
+                self.server.stop()
+            self.server, self.model = None, None
+
+    def touch(self) -> None:
+        self.last_used = time.monotonic()
+
+    def _watch(self) -> None:
+        while not self._stop.wait(5):
+            with self.lock:
+                idle = time.monotonic() - self.last_used
+                if self.server and self.busy == 0 and self.idle_unload_s and idle > self.idle_unload_s:
+                    self.unload()
+
+    def shutdown(self) -> None:
+        self._stop.set()
+        self.unload()
+
+    # --- stats -----------------------------------------------------------------
+
+    def stats(self) -> Stats:
+        ram = 0.0
+        if self.server and self.server.proc:
+            try:
+                ram = psutil.Process(self.server.proc.pid).memory_info().rss / GB
+            except psutil.Error:
+                pass
+        ram += psutil.Process().memory_info().rss / GB
+        gpus = hardware.detect_gpus()
+        g = max(gpus, key=lambda x: x.vram_total_mb, default=None)
+        return Stats(
+            ram_used_gb=round(ram, 2),
+            ram_system_free_gb=round(psutil.virtual_memory().available / GB, 1),
+            ram_limit_gb=budget.ram_limit(self.cfg, self.hw),
+            vram_used_gb=round(g.vram_used_mb / 1024, 2) if g else 0,
+            vram_total_gb=round(g.vram_total_mb / 1024, 1) if g else 0,
+            cpu_percent=psutil.cpu_percent(interval=None),
+            loaded=self.model.id if self.model else None,
+            idle_seconds=round(time.monotonic() - self.last_used),
+        )
+
+
+__all__ = ["Governor", "GovernorError", "LEVELS", "Stats"]

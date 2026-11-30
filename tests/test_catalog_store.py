@@ -71,28 +71,81 @@ def test_verify_rejects_partial_file(tmp_path):
         store.verify(tmp_path, m)
 
 
+class FakeResponse:
+    def __init__(self, data, status=200):
+        self.data, self.status_code = data, status
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def iter_bytes(self, n):
+        for i in range(0, len(self.data), 4):
+            yield self.data[i:i + 4]
+
+
+class FakeClient:
+    """Serves `data`, honouring Range requests; optionally dies after `fail_after` bytes once."""
+    calls = []
+
+    def __init__(self, data, fail_after=None):
+        self.data, self.fail_after = data, fail_after
+
+    def __call__(self, ipv4):
+        FakeClient.calls.append(ipv4)
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def stream(self, method, url, headers=None):
+        start = int(headers["Range"][6:-1]) if headers else 0
+        body = self.data[start:]
+        if self.fail_after is not None:
+            cut, self.fail_after = self.fail_after, None
+            outer = self
+
+            class Dying(FakeResponse):
+                def iter_bytes(self, n):
+                    yield body[:cut]
+                    raise OSError("connection reset")
+            return Dying(body, 206 if start else 200)
+        return FakeResponse(body, 206 if start else 200)
+
+
 def test_download_verifies(tmp_path, monkeypatch):
-    content = b"downloaded"
+    from smarkv import net
+    content = b"downloaded model bytes"
     m = _fake_model(content)
-
-    def fake_hf(repo_id, filename, local_dir):
-        (tmp_path / "fake" / filename).write_bytes(content)
-
-    import huggingface_hub
-    monkeypatch.setattr(huggingface_hub, "hf_hub_download", fake_hf)
-    path = store.download(tmp_path, m)
+    monkeypatch.setattr(net, "_client", FakeClient(content))
+    seen = []
+    path = store.download(tmp_path, m, progress=seen.append)
     assert path.read_bytes() == content
     assert store.is_installed(tmp_path, m)
+    assert sum(seen) == len(content)
+    assert FakeClient.calls[-1] is True, "first try uses IPv4"
+
+
+def test_download_resumes_after_connection_drop(tmp_path, monkeypatch):
+    from smarkv import net
+    content = bytes(range(200))
+    m = _fake_model(content)
+    monkeypatch.setattr(net, "_client", FakeClient(content, fail_after=50))
+    path = store.download(tmp_path, m)
+    assert path.read_bytes() == content
+    assert not path.with_name(path.name + ".part").exists()
 
 
 def test_download_corrupt_is_not_installed(tmp_path, monkeypatch):
+    from smarkv import net
     m = _fake_model(b"expected!!")
-
-    def fake_hf(repo_id, filename, local_dir):
-        (tmp_path / "fake" / filename).write_bytes(b"tampered!!")
-
-    import huggingface_hub
-    monkeypatch.setattr(huggingface_hub, "hf_hub_download", fake_hf)
-    with pytest.raises(store.VerifyError):
+    monkeypatch.setattr(net, "_client", FakeClient(b"tampered!!"))
+    with pytest.raises(store.VerifyError, match="SHA-256"):
         store.download(tmp_path, m)
     assert not store.is_installed(tmp_path, m)
+    assert not store.model_path(tmp_path, m).exists()

@@ -23,6 +23,10 @@ class Config:
     models_dir: str = ""
     # CPU threads for AI work. 0 = automatic.
     cpu_threads: int = 0
+    # Unload the model after this many idle minutes (0 = keep it loaded).
+    idle_unload_minutes: int = 10
+    # Port for the web app.
+    port: int = 8800
 
     @property
     def models_path(self) -> Path:

@@ -56,8 +56,8 @@ One local app that:
 
 | Technique | What it does | When |
 |---|---|---|
-| **Mixture of Experts (MoE)** | Main brain is big (~30B params), but only ~3B work per word. Experts stay in RAM, shared layers on GPU. | Phase 1 |
-| **Speculative decoding** | Tiny model drafts 5–10 words, big model checks them in one pass. 2–3× faster, same quality. | Phase 1 |
+| **Mixture of Experts (MoE)** | Main brain is big (~30B params), but only ~3B work per word. Experts stay in RAM, shared layers on GPU (placement decided automatically by llama.cpp `--fit`). | Phase 1 ✅ |
+| **Speculative decoding** | Tiny model drafts 5–10 words, big model checks them in one pass. Same quality, faster. Also **n-gram speculation** (reuses repeated text, needs no extra model). The benchmark picks whichever is fastest on your machine. | Phase 1 ✅ |
 | **Diffusion text models** | Writes the whole answer at once, then refines it. Can be 5–10× faster. | Phase 8 (research, added when good open models exist) |
 
 Specific model names are **chosen by benchmark at build time** (the field changes monthly). Every expert is swappable.
@@ -71,13 +71,13 @@ Specific model names are **chosen by benchmark at build time** (the field change
 | Level | Example | What runs | Idle → peak RAM |
 |---|---|---|---|
 | ⚡ **Instant** | "hi", "translate this word" | Tiny model only, no thinking | ~1–2GB |
-| 🟢 **Normal** | Explain, summarize, short code | Main MoE brain + speculative decoding, short thinking | ~8–12GB |
-| 🔵 **Deep** | Hard math, big code, multi-step problems | Brain in thinking mode, longer context, more layers moved to GPU, RAG + tools (it runs code/calculator to check itself) | up to ~16GB |
+| 🟢 **Normal** | Explain, summarize, short code | Main MoE brain + speculative decoding, answers without thinking | ~8–12GB |
+| 🔵 **Deep** | Hard math, big code, multi-step problems | Brain in thinking mode, up to 16k tokens (Phase 4 adds tools: it runs code/calculator to check itself) | up to ~16GB |
 | 🔴 **Max** | "Solve this, take your time" | Deep + several attempts in parallel + self-check, best answer wins | up to the limit you set |
 
 - A **difficulty detector** (part of the router) estimates how hard the request is in a few milliseconds and picks the level.
-- If the model notices mid-answer that it's harder than expected, it **escalates** to the next level.
-- Hard math/code answers are **checked by actually running them** (Python, calculator), not just "thought about". That's smarter and cheaper than thinking longer.
+- *(Phase 4)* If the model notices mid-answer that it's harder than expected, it **escalates** to the next level.
+- *(Phase 4)* Hard math/code answers are **checked by actually running them** (Python, calculator), not just "thought about". That's smarter and cheaper than thinking longer.
 
 ### Resource governor (keeps everything lean)
 
@@ -165,7 +165,7 @@ Each phase ends with something you can actually use.
 | # | Phase | You get |
 |---|---|---|
 | 0 ✅ | **Foundation** | Repo structure, installer, hardware detector + profiles, RAM/VRAM fit planner, model manager (download / SHA-256 verify / remove), CLI, tests + CI. Loading models into memory comes with the engine in Phase 1. |
-| 1 | **The Brain + Engine** | Web chat with the MoE main model + speculative decoding, CPU+GPU split, resource governor, effort levels (Instant → Max), auto-benchmark. Measures speed (words/sec). |
+| 1 ✅ | **The Brain + Engine** | Prebuilt llama.cpp engine (pinned, verified, no compiling). Web chat (Hebrew/RTL aware) with live RAM/GPU/CPU meters. Effort levels Instant → Max with auto difficulty detection; Max = 2 parallel thinking attempts + judged final answer. Resource governor (one heavy model at a time, RAM check before loading, idle unload). Speculative decoding (draft model or n-gram). Auto-benchmark that saves the fastest settings. `smarkv start / ask / bench`. |
 | 2 | **Teach the AI** | Upload files → knowledge base (RAG). Then the "Train" button (QLoRA fine-tuning). |
 | 3 | **Teach me** | Flashcards, quizzes, summaries, spaced repetition, progress dashboard |
 | 4 | **Router + experts** | Auto-routing between brain, code, math, and vision (send it images) |

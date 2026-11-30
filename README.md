@@ -14,7 +14,7 @@ SmarkV is a local AI app (work in progress) that:
 
 📋 See the full plan in [docs/PLAN.md](docs/PLAN.md).
 
-> Status: **Phase 0 done** (foundation). Chat comes in Phase 1.
+> Status: **Phase 1 done**: fast local chat with effort levels. Next: teaching the AI your files (Phase 2).
 
 ## Quick start (Linux / WSL)
 
@@ -23,12 +23,16 @@ git clone https://github.com/YoadRXO/SmarkV.git
 cd SmarkV
 ./install.sh
 source .venv/bin/activate
-smarkv setup          # checks your computer, downloads the right models (verified)
+smarkv setup          # checks your computer, downloads the engine + right models (verified)
+smarkv bench          # finds the fastest settings for your computer (~5 min)
+smarkv start          # opens the chat in your browser
 ```
 
 Other commands:
 
 ```bash
+smarkv ask "what is 17*23?"   # quick answer in the terminal
+smarkv ask -l deep "prove that √2 is irrational"
 smarkv doctor                   # what can this computer do?
 smarkv models list              # models, installed or not, and if they fit
 smarkv models download <id>     # download + verify one model
