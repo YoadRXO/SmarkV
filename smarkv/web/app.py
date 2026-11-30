@@ -451,5 +451,51 @@ def get_image(name: str):
     return FileResponse(f, media_type="image/png")
 
 
+# --- voice -----------------------------------------------------------------------------
+
+@app.get("/api/voice")
+def voice_status() -> dict:
+    from smarkv import config as cfgmod
+    from smarkv.models import catalog as cat
+    from smarkv.models import store as st
+    mp = cfgmod.load().models_path
+    ok = lambda mid: st.is_installed(mp, cat.get(mid))  # noqa: E731
+    return {"stt": ok("stt-whisper"), "tts": {"he": ok("tts-he"), "en": ok("tts-en")}}
+
+
+@app.post("/api/voice/transcribe")
+def voice_transcribe(audio: UploadFile, language: str | None = None) -> dict:
+    from smarkv.media import voice
+    if language is not None and not re.fullmatch(r"[a-z]{2,3}", language):
+        raise HTTPException(422, "language must be a code like 'he' or 'en'")
+    with tempfile.TemporaryDirectory(prefix="smarkv-voice-") as tmp:
+        src = Path(tmp) / "input"
+        try:
+            _save_upload(audio, src)
+        except extract.ExtractError as e:
+            raise HTTPException(413, str(e)) from None
+        with chat_lock:  # Whisper may borrow the GPU from the chat model
+            try:
+                return voice.transcribe(gov, src, language)
+            except voice.VoiceError as e:
+                raise HTTPException(400, str(e)) from None
+
+
+class SpeakRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=20_000)
+    language: Literal["he", "en"] | None = None
+
+
+@app.post("/api/voice/speak")
+def voice_speak(req: SpeakRequest):
+    from fastapi.responses import Response
+
+    from smarkv.media import voice
+    try:
+        return Response(voice.speak(req.text, req.language), media_type="audio/wav")
+    except voice.VoiceError as e:
+        raise HTTPException(400, str(e)) from None
+
+
 def _sse(ev: dict) -> str:
     return f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"

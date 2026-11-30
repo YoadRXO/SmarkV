@@ -206,6 +206,139 @@
           "dest": "vae/diffusion_pytorch_model.safetensors"
         }
       ]
+    },
+    {
+      "id": "stt-whisper",
+      "role": "stt",
+      "kind": "stt",
+      "title": "Speech to text: Whisper large-v3-turbo (99 languages incl. Hebrew)",
+      "repo": "openai/whisper-large-v3-turbo",
+      "revision": "41f01f3fe87f28c78e2fbf8b568835947dd65ed9",
+      "file": "model.safetensors",
+      "size_bytes": 1617824864,
+      "sha256": "542566a422ae4f3fd23f1ba11add198fca01bbf82e66e6a2857b3f608b1eb9d1",
+      "license": "MIT",
+      "profiles": [],
+      "extra_files": [
+        {
+          "file": "config.json",
+          "size_bytes": 1256,
+          "sha256": "c5b526b3e3cd64cd8940dabb45e8ba726629e22d8ed389c29b552f9140daf04a",
+          "repo": "openai/whisper-large-v3-turbo",
+          "revision": "41f01f3fe87f28c78e2fbf8b568835947dd65ed9"
+        },
+        {
+          "file": "generation_config.json",
+          "size_bytes": 3772,
+          "sha256": "cce11bfe3aaa6ae9e072ea2637caaec8795e68d9b67e655a5af16ee509681a4c",
+          "repo": "openai/whisper-large-v3-turbo",
+          "revision": "41f01f3fe87f28c78e2fbf8b568835947dd65ed9"
+        },
+        {
+          "file": "preprocessor_config.json",
+          "size_bytes": 340,
+          "sha256": "7ccc62c6f2765af1f3b46c00c9b5894426835a05021c8b9c01eecb6dfb542711",
+          "repo": "openai/whisper-large-v3-turbo",
+          "revision": "41f01f3fe87f28c78e2fbf8b568835947dd65ed9"
+        },
+        {
+          "file": "tokenizer.json",
+          "size_bytes": 2710337,
+          "sha256": "297b13372ac43916285644fb9687add3cc62ee2a1adb60da3dc25cc94c1871fd",
+          "repo": "openai/whisper-large-v3-turbo",
+          "revision": "41f01f3fe87f28c78e2fbf8b568835947dd65ed9"
+        },
+        {
+          "file": "tokenizer_config.json",
+          "size_bytes": 282843,
+          "sha256": "844b642c73a91359722f47b35705f7174686df33d252695d8572cf9ac03a6389",
+          "repo": "openai/whisper-large-v3-turbo",
+          "revision": "41f01f3fe87f28c78e2fbf8b568835947dd65ed9"
+        },
+        {
+          "file": "vocab.json",
+          "size_bytes": 1036558,
+          "sha256": "e2aa043ef015641d363d8288e7c241c85e36a5c761fb303598e0710233344387",
+          "repo": "openai/whisper-large-v3-turbo",
+          "revision": "41f01f3fe87f28c78e2fbf8b568835947dd65ed9"
+        },
+        {
+          "file": "merges.txt",
+          "size_bytes": 493869,
+          "sha256": "2df2990a395e35e8dfbc7511e08c12d56018d8d04691e0133e5d63b21e154dc6",
+          "repo": "openai/whisper-large-v3-turbo",
+          "revision": "41f01f3fe87f28c78e2fbf8b568835947dd65ed9"
+        },
+        {
+          "file": "normalizer.json",
+          "size_bytes": 52666,
+          "sha256": "bf1c507dc8724ca9cf9903640dacfb69dae2f00edee4f21ceba106a7392f26dd",
+          "repo": "openai/whisper-large-v3-turbo",
+          "revision": "41f01f3fe87f28c78e2fbf8b568835947dd65ed9"
+        },
+        {
+          "file": "added_tokens.json",
+          "size_bytes": 34648,
+          "sha256": "3c51f66c4c21f9e126970078f11ae77a78c74aee8df606ee9daba86e467108e0",
+          "repo": "openai/whisper-large-v3-turbo",
+          "revision": "41f01f3fe87f28c78e2fbf8b568835947dd65ed9"
+        },
+        {
+          "file": "special_tokens_map.json",
+          "size_bytes": 2186,
+          "sha256": "baea4ea09372eb4fca86b4e4346139fd73cb807d5087e9de0948e971739c3e74",
+          "repo": "openai/whisper-large-v3-turbo",
+          "revision": "41f01f3fe87f28c78e2fbf8b568835947dd65ed9"
+        }
+      ]
+    },
+    {
+      "id": "tts-en",
+      "role": "tts",
+      "kind": "tts",
+      "title": "English voice (Piper, LJSpeech)",
+      "repo": "rhasspy/piper-voices",
+      "revision": "a2a2ad2739cb8a08e4fca97d6d08cd635d8333b7",
+      "file": "en/en_US/ljspeech/medium/en_US-ljspeech-medium.onnx",
+      "size_bytes": 63531379,
+      "sha256": "6f52a751e2349abe7a76735eb09dc1875298c77ea2342ffd2fef79ff81b87f22",
+      "license": "MIT (Piper) + public domain (LJSpeech data)",
+      "profiles": [],
+      "extra_files": [
+        {
+          "file": "en/en_US/ljspeech/medium/en_US-ljspeech-medium.onnx.json",
+          "size_bytes": 4972,
+          "sha256": "141d612cc0a95ed7efc1ca936b845c2364967f2e9217c5dbfcf69fc4d6c65860",
+          "repo": "rhasspy/piper-voices",
+          "revision": "a2a2ad2739cb8a08e4fca97d6d08cd635d8333b7",
+          "dest": "en_US-ljspeech-medium.onnx.json"
+        }
+      ],
+      "dest": "en_US-ljspeech-medium.onnx"
+    },
+    {
+      "id": "tts-he",
+      "role": "tts",
+      "kind": "tts",
+      "title": "Hebrew voice (Piper, SASPEECH)",
+      "repo": "rhasspy/piper-voices",
+      "revision": "a2a2ad2739cb8a08e4fca97d6d08cd635d8333b7",
+      "file": "he/he_IL/saspeech/medium/he_IL-saspeech-medium.onnx",
+      "size_bytes": 63221984,
+      "sha256": "45a5fe1f4dc027fdd39d3a2ce80242580f234ae6319b6e8c67f6966e4cc4fe23",
+      "license": "MIT (Piper) + SASPEECH data: non-commercial use only",
+      "profiles": [],
+      "extra_files": [
+        {
+          "file": "he/he_IL/saspeech/medium/he_IL-saspeech-medium.onnx.json",
+          "size_bytes": 5901,
+          "sha256": "8890c2f49f9deb82ec8bc8f4a4df36abeb0fc31383be638bbb0977ed96457cbe",
+          "repo": "rhasspy/piper-voices",
+          "revision": "a2a2ad2739cb8a08e4fca97d6d08cd635d8333b7",
+          "dest": "he_IL-saspeech-medium.onnx.json"
+        }
+      ],
+      "dest": "he_IL-saspeech-medium.onnx"
     }
   ]
 }

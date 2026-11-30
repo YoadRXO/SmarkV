@@ -71,8 +71,45 @@ def make_image(cmd: dict) -> dict:
     return {"file": cmd["out"], "seed": seed, "seconds": round(time.monotonic() - t0, 2)}
 
 
-LOADERS = {"image": load_image}
-OPS = {"image": make_image}
+def load_stt(model_dir: str, device: str = "cpu"):
+    import torch
+    from transformers import pipeline
+
+    torch.set_num_threads(max(1, (os.cpu_count() or 4)))
+    gpu = device == "cuda" and torch.cuda.is_available()
+    return pipeline("automatic-speech-recognition", model=model_dir, device=0 if gpu else -1,
+                    dtype=torch.float16 if gpu else torch.float32)
+
+
+def read_wav(path: str):
+    """16-bit PCM WAV -> float32 mono samples (the app converts other formats first)."""
+    import wave
+
+    import numpy as np
+    with wave.open(path) as w:
+        if w.getsampwidth() != 2:
+            raise ValueError("expected 16-bit PCM WAV")
+        rate, ch = w.getframerate(), w.getnchannels()
+        data = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).astype(np.float32) / 32768.0
+    if ch > 1:
+        data = data.reshape(-1, ch).mean(axis=1)
+    return data, rate
+
+
+def transcribe(cmd: dict) -> dict:
+    audio, rate = read_wav(cmd["audio"])
+    t0 = time.monotonic()
+    kw = {"return_timestamps": len(audio) / rate > 30}  # long audio is transcribed in 30s windows
+    gen = {"task": "transcribe"}
+    if cmd.get("language"):
+        gen["language"] = cmd["language"]
+    r = STATE["pipe"]({"raw": audio, "sampling_rate": rate}, generate_kwargs=gen, **kw)
+    return {"text": r["text"].strip(), "seconds": round(time.monotonic() - t0, 2),
+            "audio_seconds": round(len(audio) / rate, 2)}
+
+
+LOADERS = {"image": load_image, "stt": load_stt}
+OPS = {"image": make_image, "stt": transcribe}
 
 
 def main() -> None:
@@ -91,7 +128,8 @@ def main() -> None:
                 if STATE["task"] != cmd["task"]:
                     free()
                     t0 = time.monotonic()
-                    STATE["pipe"] = LOADERS[cmd["task"]](cmd["dir"])
+                    extra = {"device": cmd["device"]} if cmd.get("device") else {}
+                    STATE["pipe"] = LOADERS[cmd["task"]](cmd["dir"], **extra)
                     STATE["task"] = cmd["task"]
                     reply(ok=True, seconds=round(time.monotonic() - t0, 1))
                 else:

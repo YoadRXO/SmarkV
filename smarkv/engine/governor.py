@@ -26,6 +26,7 @@ from smarkv.kb.embedder import Embedder
 from smarkv.models import catalog, store
 
 GB = 1024**3
+VOICE_VRAM_MB = 2200  # Whisper large-v3-turbo in fp16 + working memory
 
 
 class GovernorError(RuntimeError):
@@ -59,7 +60,9 @@ class Governor:
         self.busy = 0
         self.embedder = Embedder(self.binary, self.cfg.models_path, self.hw)  # small, CPU unless indexing
         from smarkv.media.worker import MediaWorker
-        self.media = MediaWorker()  # image / video / voice models (GPU environment), one heavy thing at a time
+        self.media = MediaWorker()  # image / video models (GPU environment), one heavy thing at a time
+        self.voice = MediaWorker()  # speech to text; small enough to share the GPU with the fast model
+        self.voice_device: str | None = None
         self._stop = threading.Event()
         self._watcher = threading.Thread(target=self._watch, daemon=True)
         self._watcher.start()
@@ -103,6 +106,8 @@ class Governor:
                 raise GovernorError("The engine is not installed. Run `smarkv engine install`.")
             self.unload()
             self.media.stop()  # a chat model needs the GPU the media models were using
+            if self.voice_device == "cuda" and model.role == "brain":
+                self.stop_voice()  # the brain fills the GPU; Whisper reloads (after it) when needed
 
             fit = budget.plan_fit(model, self.hw, self.cfg)
             avail = psutil.virtual_memory().available / GB
@@ -140,7 +145,33 @@ class Governor:
             if self.server:
                 self.unload()
             self.embedder.release_gpu()
+            self.stop_voice()
             return self.media
+
+    def voice_for_stt(self):
+        """(worker, device) for speech to text. Whisper needs ~2GB of VRAM: next to the fast model it
+        fits; the brain is unloaded for it (it reloads in ~3s); no GPU at all -> CPU (slow)."""
+        with self.lock:
+            self.last_used = time.monotonic()
+            if self.voice.running and self.voice_device:
+                return self.voice, self.voice_device
+            if not self.hw.best_gpu:
+                self.voice_device = "cpu"
+                return self.voice, "cpu"
+            self.media.stop()
+            self.embedder.release_gpu()
+            if self._vram_free_mb() < VOICE_VRAM_MB and self.server:
+                self.unload()
+            self.voice_device = "cuda" if self._vram_free_mb() >= VOICE_VRAM_MB else "cpu"
+            return self.voice, self.voice_device
+
+    def stop_voice(self) -> None:
+        self.voice.stop()
+        self.voice_device = None
+
+    def _vram_free_mb(self) -> int:
+        gpus = hardware.detect_gpus()
+        return max((g.vram_total_mb - g.vram_used_mb for g in gpus), default=0)
 
     @contextmanager
     def indexing(self) -> Iterator[bool]:
@@ -168,20 +199,21 @@ class Governor:
                         self.unload()
                     self.embedder.stop()
                     self.media.stop()
+                    self.stop_voice()
 
     def shutdown(self) -> None:
         self._stop.set()
         self.unload()
         self.embedder.stop()
         self.media.stop()
+        self.stop_voice()
 
     # --- stats -----------------------------------------------------------------
 
     def stats(self) -> Stats:
         ram, cache = process_memory(psutil.Process().pid)
         pids = [srv.proc.pid for srv in (self.server, self.embedder.server) if srv and srv.proc]
-        if self.media.running:
-            pids.append(self.media.proc.pid)
+        pids += [w.proc.pid for w in (self.media, self.voice) if w.running]
         for pid in pids:
             used, mapped = process_memory(pid)
             ram, cache = ram + used, cache + mapped

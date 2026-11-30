@@ -571,6 +571,47 @@ def image(
     console.print(f"[green]✓[/] {out or path}  [dim](seed {info['seed']}, {info['seconds']:.1f}s)[/]")
 
 
+# --- voice ---------------------------------------------------------------------------
+
+voice_app = typer.Typer(help="Speech to text and text to speech (Hebrew and English).", no_args_is_help=True)
+app.add_typer(voice_app, name="voice")
+
+
+@voice_app.command("transcribe")
+def voice_transcribe(audio: Path, language: str = typer.Option(None, "--lang", help="e.g. he, en (default: detect)")) -> None:
+    """Turn a recording into text (WAV; other formats need ffmpeg)."""
+    from smarkv.engine.governor import Governor
+    from smarkv.media import voice
+
+    if not audio.is_file():
+        console.print(f"[red]{audio}: not found[/]")
+        raise typer.Exit(1)
+    gov = Governor(idle_unload_s=0)
+    try:
+        r = voice.transcribe(gov, audio, language)
+    except voice.VoiceError as e:
+        console.print(f"[red]{e}[/]")
+        raise typer.Exit(1) from None
+    finally:
+        gov.shutdown()
+    console.print(r["text"], markup=False, highlight=False)
+    console.print(f"[dim]{r['audio_seconds']}s of audio in {r['seconds']}s[/]")
+
+
+@voice_app.command("say")
+def voice_say(text: str, out: Path = typer.Option(Path("smarkv-speech.wav"), "--out", "-o"),
+              language: str = typer.Option(None, "--lang", help="he or en (default: from the text)")) -> None:
+    """Read text aloud into a WAV file."""
+    from smarkv.media import voice
+
+    try:
+        out.write_bytes(voice.speak(text, language))
+    except voice.VoiceError as e:
+        console.print(f"[red]{e}[/]")
+        raise typer.Exit(1) from None
+    console.print(f"[green]✓[/] {out}")
+
+
 # --- learning ------------------------------------------------------------------------
 
 def _learn_ctx():

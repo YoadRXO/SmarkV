@@ -27,7 +27,7 @@ def model_dir(models_dir: Path, model: ModelEntry) -> Path:
 
 
 def model_path(models_dir: Path, model: ModelEntry) -> Path:
-    return model_dir(models_dir, model) / model.file
+    return model_dir(models_dir, model) / model.local_file
 
 
 def extra_path(models_dir: Path, model: ModelEntry, file: str) -> Path:
@@ -36,7 +36,7 @@ def extra_path(models_dir: Path, model: ModelEntry, file: str) -> Path:
 
 def _all_files(model: ModelEntry) -> list[tuple[str, str, int, str]]:
     """(url, file name, size, sha256) for every file of the model, main file first."""
-    out = [(url_for(model), model.file, model.size_bytes, model.sha256)]
+    out = [(url_for(model), model.local_file, model.size_bytes, model.sha256)]
     for f in model.extra_files:
         repo, rev = f.get("repo", model.repo), f.get("revision", model.revision if "repo" not in f else "main")
         # "dest": where it goes locally when that differs from its path in the repo (diffusers layouts)

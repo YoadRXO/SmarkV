@@ -20,6 +20,7 @@ dependencies = [
     "numpy>=1.24",
     "pypdf>=4.0",
     "sympy>=1.12",
+    "piper-tts==1.8.0",
 ]
 
 [project.optional-dependencies]

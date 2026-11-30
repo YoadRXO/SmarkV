@@ -28,6 +28,11 @@ class ModelEntry:
     # [{"file", "size_bytes", "sha256", optional "repo", optional "revision"}]
     extra_files: list[dict] = field(default_factory=list)
     kind: str = "llm"        # llm | embed | image | video | stt | tts (which engine runs it)
+    dest: str = ""           # local name of the main file when it differs from its path in the repo
+
+    @property
+    def local_file(self) -> str:
+        return self.dest or self.file
 
     @property
     def total_bytes(self) -> int:

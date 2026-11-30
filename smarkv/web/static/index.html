@@ -125,6 +125,12 @@
   .badge.dom { color: var(--muted); }
   img.gen { max-width: min(100%, 512px); border-radius: 12px; display: block; margin: 6px 0; border: 1px solid var(--line); }
 
+  #mic { height: 46px; width: 46px; border-radius: 12px; border: 1px solid var(--line); background: var(--panel2);
+         color: var(--text); cursor: pointer; font-size: 18px; }
+  #mic.rec { background: var(--max); color: #fff; border-color: var(--max); animation: pulse 1s infinite; }
+  @keyframes pulse { 50% { opacity: .6; } }
+  .levels button.speak-toggle.on { background: var(--panel2); color: var(--text); border-color: var(--instant); }
+
   /* learn view */
   #learn { position: fixed; inset: 0; background: var(--bg); z-index: 15; display: none; flex-direction: column; }
   #learn.open { display: flex; }
@@ -258,12 +264,14 @@
       <button data-level="max" title="Two thinking attempts in parallel, then the best answer">🔴 Max</button>
       <span class="sep"></span>
       <button class="files-toggle on" id="useFiles" title="Search your files before answering">📁 Use my files</button>
+      <button class="speak-toggle" id="speakToggle" title="Read answers aloud">🔊 Read answers</button>
       <button class="personal-toggle" id="usePersonal" hidden title="Answer with your personal model (trained on your files)">🎓 Personal</button>
     </div>
     <div id="thumbs"></div>
     <div class="row">
       <button id="attach" title="Add an image (or paste one)">📎</button>
       <input type="file" id="imagePick" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
+      <button id="mic" title="Speak (click to start, click again to send)">🎤</button>
       <textarea id="input" dir="auto" rows="1" placeholder="Message SmarkV..."></textarea>
       <button id="send">Send</button>
     </div>
@@ -431,6 +439,8 @@ async function send() {
   } finally {
     if (answer) history.push({ role: "assistant", content: answer });
     else history.pop();  // nothing came back: don't keep a dangling user turn
+    if (answer && (speakAnswers || fromVoice)) sayAloud(answer);
+    fromVoice = false;
     controller = null; setBusy(false); $("input").focus();
   }
 }
@@ -445,6 +455,57 @@ $("levels").onclick = e => {
   for (const x of $("levels").children) x.classList.toggle("on", x === b);
 };
 $("unload").onclick = () => fetch("/api/unload", { method: "POST" }).then(poll);
+
+// ---------- voice ----------
+let speakAnswers = false, fromVoice = false, recorder = null, chunks = [], player = null;
+$("speakToggle").onclick = () => { speakAnswers = !speakAnswers; $("speakToggle").classList.toggle("on", speakAnswers);
+                                   if (!speakAnswers && player) player.pause(); };
+async function sayAloud(text) {
+  try {
+    const res = await fetch("/api/voice/speak", { method: "POST", headers: { "Content-Type": "application/json" },
+                                                    body: JSON.stringify({ text: text.slice(0, 20000) }) });
+    if (!res.ok) return;
+    if (player) player.pause();
+    player = new Audio(URL.createObjectURL(await res.blob())); player.play();
+  } catch {}
+}
+// Recording -> 16kHz mono 16-bit WAV in the browser, so the server needs no audio decoder.
+async function toWav16k(blob) {
+  const ctx = new AudioContext();
+  const decoded = await ctx.decodeAudioData(await blob.arrayBuffer()); ctx.close();
+  const off = new OfflineAudioContext(1, Math.ceil(decoded.duration * 16000), 16000);
+  const src = off.createBufferSource(); src.buffer = decoded; src.connect(off.destination); src.start();
+  const pcm = (await off.startRendering()).getChannelData(0);
+  const buf = new ArrayBuffer(44 + pcm.length * 2), v = new DataView(buf);
+  const str = (o, s) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  str(0, "RIFF"); v.setUint32(4, 36 + pcm.length * 2, true); str(8, "WAVEfmt "); v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, 16000, true); v.setUint32(28, 32000, true);
+  v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, "data"); v.setUint32(40, pcm.length * 2, true);
+  pcm.forEach((x, i) => v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, x)) * 0x7fff, true));
+  return new Blob([buf], { type: "audio/wav" });
+}
+$("mic").onclick = async () => {
+  if (recorder) { recorder.stop(); return; }
+  if (controller) return;
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+  catch { $("input").placeholder = "Microphone not available (allow it in the browser)"; return; }
+  chunks = []; recorder = new MediaRecorder(stream);
+  recorder.ondataavailable = e => chunks.push(e.data);
+  recorder.onstop = async () => {
+    stream.getTracks().forEach(t => t.stop()); recorder = null;
+    $("mic").classList.remove("rec"); $("mic").textContent = "⏳";
+    try {
+      const fd = new FormData(); fd.append("audio", await toWav16k(new Blob(chunks)), "speech.wav");
+      const res = await fetch("/api/voice/transcribe", { method: "POST", body: fd });
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.detail || `Error ${res.status}`);
+      if (d.text) { $("input").value = d.text; autosize(); fromVoice = true; send(); }
+    } catch (e) { $("input").placeholder = `✗ ${e.message}`; }
+    $("mic").textContent = "🎤";
+  };
+  recorder.start(); $("mic").classList.add("rec"); $("mic").textContent = "■";
+};
 
 // ---------- images ----------
 let pending = [];

@@ -60,24 +60,27 @@ class MediaWorker:
                 raise MediaError(r.get("error", "unknown error"))
             return r
 
-    def load(self, task: str, model_dir: Path) -> float:
+    def load(self, task: str, model_dir: Path, device: str | None = None) -> float:
         with self.lock:
             if self.running and self.task == task:
                 return 0.0
-            r = self.call({"op": "load", "task": task, "dir": str(model_dir)})
+            cmd = {"op": "load", "task": task, "dir": str(model_dir)}
+            if device:
+                cmd["device"] = device
+            r = self.call(cmd)
             self.task = task
             return r.get("seconds", 0.0)
 
-    def run(self, task: str, model_dir: Path, cmd: dict) -> dict:
+    def run(self, task: str, model_dir: Path, cmd: dict, device: str | None = None) -> dict:
         with self.lock:
-            self.load(task, model_dir)
+            self.load(task, model_dir, device)
             try:
                 return self.call({"op": task, **cmd})
             except MediaError as e:
                 if "isn't loaded" not in str(e):  # it freed itself after running out of memory: reload once
                     raise
                 self.task = None
-                self.load(task, model_dir)
+                self.load(task, model_dir, device)
                 return self.call({"op": task, **cmd})
 
     def stop(self) -> None:
