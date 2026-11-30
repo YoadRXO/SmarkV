@@ -179,3 +179,12 @@ def test_process_memory_splits_real_use_from_file_cache():
     used, cache = process_memory(os.getpid())
     assert 0 < used < 4 and cache >= 0
     assert process_memory(999_999_999) == (0.0, 0.0)  # gone process: no crash
+
+
+def test_args_large_prompt_batch_for_chat_and_embedding_fits_one_text():
+    a = LaunchPlan(model_path=Path("/m.gguf")).args(1)
+    assert a[a.index("-ub") + 1] == "2048" and int(a[a.index("-b") + 1]) >= 2048
+    e = LaunchPlan(model_path=Path("/e.gguf"), embedding=True, ctx=2048, parallel=4, gpu_layers=0).args(1)
+    assert "--embedding" in e and e[e.index("--pooling") + 1] == "last"
+    assert e[e.index("-ub") + 1] == "2048", "each text must fit one micro-batch"
+    assert e[e.index("-dev") + 1] == "none" and "--jinja" not in e

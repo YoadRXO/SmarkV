@@ -15,6 +15,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import typer
 from rich.console import Console
 from rich.progress import (BarColumn, DownloadColumn, Progress, TextColumn, TimeRemainingColumn,
@@ -31,6 +33,8 @@ app.add_typer(models_app, name="models")
 engine_app = typer.Typer(help="The AI engine (llama.cpp).", no_args_is_help=True)
 app.add_typer(config_app, name="config")
 app.add_typer(engine_app, name="engine")
+kb_app = typer.Typer(help="Your files: the knowledge base the AI searches before answering.", no_args_is_help=True)
+app.add_typer(kb_app, name="kb")
 
 console = Console()
 
@@ -287,19 +291,22 @@ def ask(
     question: str,
     level: str = typer.Option("auto", "--level", "-l", help="auto, instant, normal, deep or max"),
     show_thinking: bool = typer.Option(False, "--think", help="Print the model's thinking too"),
+    no_files: bool = typer.Option(False, "--no-files", help="Don't search your files"),
 ) -> None:
     """Ask one question in the terminal."""
     from smarkv.engine import chat as chat_engine
     from smarkv.engine.effort import LEVELS
     from smarkv.engine.governor import Governor
+    from smarkv.kb.store import KnowledgeBase
 
     if level != "auto" and level not in LEVELS:
         console.print(f"[red]Unknown level '{level}'[/]")
         raise typer.Exit(1)
     gov = Governor(idle_unload_s=0)
+    kb = None if no_files else KnowledgeBase()
     failed = False
     try:
-        for ev in chat_engine.run(gov, [{"role": "user", "content": question}], level):
+        for ev in chat_engine.run(gov, [{"role": "user", "content": question}], level, kb=kb):
             k = ev["type"]
             if k == "decision":
                 console.print(f"[dim]{LEVELS[ev['level']].icon} {ev['level']} ({', '.join(ev['reasons'])})[/]")
@@ -314,13 +321,119 @@ def ask(
             elif k == "stats":
                 extra = f", speculation hit {ev['draft_accept']:.0%}" if "draft_accept" in ev else ""
                 console.print(f"\n[dim]{ev['tokens_per_sec']} tok/s, {ev['tokens']} tokens, {ev['seconds']}s{extra}[/]")
+            elif k == "sources":
+                console.print("[dim]From your files: " + ", ".join(
+                    f"[{s['n']}] {s['file']}" for s in ev["items"]) + "[/]", highlight=False)
             elif k == "error":
                 console.print(f"[red]{ev['text']}[/]")
                 failed = True
     finally:
         gov.shutdown()
+        if kb:
+            kb.close()
     if failed:
         raise typer.Exit(1)
+
+
+# --- knowledge base ------------------------------------------------------------------
+
+@kb_app.command("add")
+def kb_add(paths_: list[Path] = typer.Argument(..., metavar="PATHS...", help="Files or folders")) -> None:
+    """Add files (PDF, Word, HTML, text, Markdown, code) so the AI can use them."""
+    from smarkv.engine.governor import Governor
+    from smarkv.kb import extract, index
+    from smarkv.kb.store import KnowledgeBase
+
+    files = index.expand(paths_)
+    missing = [p for p in files if not p.is_file()]
+    for p in missing:
+        console.print(f"[red]✗ {p}: not found[/]")
+    files = [p for p in files if p.is_file()]
+    if not files:
+        raise typer.Exit(1)
+    gov, kb = Governor(idle_unload_s=0), KnowledgeBase()
+    added = failed = 0
+    try:
+        if not gov.embedder.available:
+            console.print("[red]The embedding model isn't installed. Run `smarkv models download embed-0.6b`.[/]")
+            raise typer.Exit(1)
+        with gov.indexing() as gpu:
+            for p in files:
+                try:
+                    r = index.add_file(kb, gov.embedder, p, gpu=gpu)
+                except extract.ExtractError as e:
+                    console.print(f"[yellow]✗ {e}[/]")
+                    failed += 1
+                    continue
+                if r.skipped:
+                    console.print(f"[dim]= {p.name}: already added[/]")
+                else:
+                    added += 1
+                    console.print(f"[green]✓[/] {p.name}: {r.file.chunks} passages in {r.seconds:.1f}s")
+    finally:
+        gov.shutdown()
+        kb.close()
+    console.print(f"Added {added} file(s)" + (f", {failed} could not be read" if failed else "") + ".")
+    if failed or missing:
+        raise typer.Exit(1)
+
+
+@kb_app.command("list")
+def kb_list() -> None:
+    """Show the files the AI knows."""
+    import datetime
+
+    from smarkv.kb.store import KnowledgeBase
+
+    kb = KnowledgeBase()
+    files = kb.files()
+    kb.close()
+    if not files:
+        console.print("No files yet. Add some with [bold]smarkv kb add <file or folder>[/].")
+        return
+    t = Table(title="Your files")
+    for col in ("ID", "Name", "Passages", "Size", "Added"):
+        t.add_column(col)
+    for f in files:
+        size = (f"{f.size} B" if f.size < 1024 else f"{f.size / 1024:.0f} KB" if f.size < 1024**2
+                else f"{f.size / 1024**2:.1f} MB")
+        t.add_row(str(f.id), f.name, str(f.chunks), size,
+                  datetime.datetime.fromtimestamp(f.added).strftime("%Y-%m-%d %H:%M"))
+    console.print(t)
+
+
+@kb_app.command("remove")
+def kb_remove(file_id: int) -> None:
+    """Forget a file (use the ID from `smarkv kb list`)."""
+    from smarkv.kb.store import KnowledgeBase
+
+    kb = KnowledgeBase()
+    ok = kb.remove(file_id)
+    kb.close()
+    if not ok:
+        console.print(f"[red]No file with ID {file_id}[/]")
+        raise typer.Exit(1)
+    console.print(f"[green]✓[/] Removed file {file_id}.")
+
+
+@kb_app.command("search")
+def kb_search(query: str, k: int = typer.Option(5, "-k", help="How many passages")) -> None:
+    """See which passages the AI would read for a question."""
+    from smarkv.engine.governor import Governor
+    from smarkv.kb import index
+    from smarkv.kb.store import KnowledgeBase
+
+    gov, kb = Governor(idle_unload_s=0), KnowledgeBase()
+    try:
+        hits = index.search(kb, gov.embedder, query, k=k)
+    finally:
+        gov.shutdown()
+        kb.close()
+    if not hits:
+        console.print("Nothing relevant found in your files.")
+    for i, h in enumerate(hits, 1):
+        console.rule(f"[{i}] {h.file_name} · passage {h.idx + 1} · match {h.similarity:.2f}", align="left")
+        console.print(h.text, markup=False, highlight=False)
 
 
 @app.command()

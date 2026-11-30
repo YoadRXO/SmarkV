@@ -33,15 +33,21 @@ class LaunchPlan:
     threads_batch: int = 0         # 0 = same as threads
     flash_attn: bool = True
     kv_type: str = "q8_0"          # compressed conversation memory
+    # Prompt micro-batch. 2048 reads long prompts (e.g. passages from your files) ~70% faster than
+    # llama.cpp's 512 when MoE experts run on the CPU (measured 431 -> 762 tok/s), for +64MB VRAM.
+    ubatch: int = 2048
     # Speculative decoding: "draft" (tiny draft model), "ngram" (reuses repeated text, free), "off"
     spec: str = "off"
     draft_path: Path | None = None
     draft_on_gpu: bool = True
     draft_max: int = 16
     draft_min: int = 2
+    embedding: bool = False        # embedding server (knowledge base search) instead of chat
     extra: list[str] = field(default_factory=list)
 
     def args(self, port: int) -> list[str]:
+        if self.embedding:
+            return self._embedding_args(port) + self.extra
         a = [
             "-m", str(self.model_path),
             "--host", "127.0.0.1", "--port", str(port),
@@ -49,6 +55,7 @@ class LaunchPlan:
             "-t", str(self.threads), "-tb", str(self.threads_batch or self.threads),
             "--jinja", "--no-webui", "--metrics",
             "--reasoning-format", "deepseek",
+            "-b", str(max(2048, self.ubatch)), "-ub", str(self.ubatch),
         ]
         if self.n_cpu_moe is not None:
             # Benchmarked MoE split: all layers on GPU except the experts of the first N layers.
@@ -69,6 +76,16 @@ class LaunchPlan:
         elif self.spec == "ngram":
             a += ["--spec-type", "ngram-mod"]
         return a + self.extra
+
+    def _embedding_args(self, port: int) -> list[str]:
+        # The whole batch is processed at once; ctx is shared by the parallel sequences.
+        a = ["-m", str(self.model_path), "--host", "127.0.0.1", "--port", str(port),
+             "--embedding", "--pooling", "last", "--no-webui",
+             "-c", str(self.ctx * self.parallel), "--parallel", str(self.parallel),
+             "-b", str(self.ctx), "-ub", str(self.ctx),  # each text must fit in one micro-batch
+             "-t", str(self.threads), "-tb", str(self.threads_batch or self.threads)]
+        a += ["-ngl", "99"] if self.gpu_layers else ["-ngl", "0", "-dev", "none"]
+        return a
 
 
 class ServerError(RuntimeError):
@@ -147,6 +164,12 @@ class LlamaServer:
         self.proc = None
 
     # --- talking -------------------------------------------------------------------
+
+    def embed(self, texts: list[str]) -> list[list[float]]:
+        """Embedding vectors (L2-normalised by the engine), one per text, in order."""
+        r = httpx.post(f"{self.base}/v1/embeddings", json={"input": texts}, timeout=None)
+        r.raise_for_status()
+        return [d["embedding"] for d in sorted(r.json()["data"], key=lambda d: d["index"])]
 
     def chat(self, messages: list[dict], *, thinking: bool, max_tokens: int,
              temperature: float, top_p: float = 0.95, seed: int | None = None) -> dict:

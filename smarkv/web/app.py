@@ -5,13 +5,15 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import tempfile
 import threading
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from importlib import resources
+from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, UploadFile
 from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -19,17 +21,23 @@ from smarkv import __version__
 from smarkv.engine import chat as chat_engine
 from smarkv.engine import effort
 from smarkv.engine.governor import Governor
+from smarkv.kb import extract
+from smarkv.kb import index as kb_index
+from smarkv.kb.store import KnowledgeBase
 
 gov: Governor | None = None
-chat_lock = threading.Lock()  # one answer at a time; a model swap must never cut another answer
+kb: KnowledgeBase | None = None
+chat_lock = threading.Lock()  # one answer (or indexing job) at a time; a model swap must never cut one
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global gov
-    mine = gov = Governor()
+    global gov, kb
+    mine, my_kb = Governor(), KnowledgeBase()
+    gov, kb = mine, my_kb
     yield
     mine.shutdown()
+    my_kb.close()
 
 
 app = FastAPI(title="SmarkV", version=__version__, lifespan=lifespan)
@@ -43,6 +51,7 @@ class Message(BaseModel):
 class ChatRequest(BaseModel):
     messages: list[Message] = Field(min_length=1, max_length=500)
     level: Literal["auto", "instant", "normal", "deep", "max"] = "auto"
+    use_files: bool = True
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -57,7 +66,8 @@ def status() -> dict:
             "levels": {k: {"icon": v.icon, "thinking": v.thinking, "attempts": v.attempts}
                        for k, v in effort.LEVELS.items()},
             "engine_installed": gov.binary is not None,
-            "models": {r: (m.id if (m := gov.installed(r)) else None) for r in ("brain", "instant", "draft")}}
+            "models": {r: (m.id if (m := gov.installed(r)) else None) for r in ("brain", "instant", "draft")},
+            "files": {"count": len(kb.files()), "search_available": gov.embedder.available}}
 
 
 @app.post("/api/chat")
@@ -81,7 +91,7 @@ async def chat(req: ChatRequest) -> StreamingResponse:
                     put(None)
                     return
         try:
-            gen = chat_engine.run(gov, messages, req.level)
+            gen = chat_engine.run(gov, messages, req.level, kb=kb if req.use_files else None)
             try:
                 for ev in gen:
                     if stop.is_set():
@@ -110,6 +120,57 @@ async def chat(req: ChatRequest) -> StreamingResponse:
 def unload() -> dict:
     with chat_lock:
         gov.unload()
+    return {"ok": True}
+
+
+# --- your files (knowledge base) ----------------------------------------------------
+
+def _file_json(f) -> dict:
+    return {"id": f.id, "name": f.name, "size": f.size, "chars": f.chars, "passages": f.chunks, "added": f.added}
+
+
+@app.get("/api/files")
+def list_files() -> dict:
+    return {"files": [_file_json(f) for f in kb.files()], "search_available": gov.embedder.available}
+
+
+@app.post("/api/files")
+def upload_files(files: list[UploadFile]) -> dict:
+    """Add files. Runs after any answer in progress (indexing borrows the GPU from the chat model)."""
+    if not gov.embedder.available:
+        raise HTTPException(503, "The embedding model isn't installed. Run `smarkv models download embed-0.6b`.")
+    results = []
+    with tempfile.TemporaryDirectory(prefix="smarkv-upload-") as tmp, chat_lock:
+        with gov.indexing() as gpu:
+            for up in files:
+                name = Path(up.filename or "file").name[:200] or "file"  # never trust a client path
+                dest = Path(tmp) / name
+                try:
+                    _save_upload(up, dest)
+                    r = kb_index.add_file(kb, gov.embedder, dest, name=name, gpu=gpu)
+                    results.append({"name": name, "ok": True, "skipped": r.skipped,
+                                    "passages": r.file.chunks, "seconds": round(r.seconds, 2)})
+                except extract.ExtractError as e:
+                    results.append({"name": name, "ok": False, "error": str(e)})
+                finally:
+                    dest.unlink(missing_ok=True)
+    return {"results": results}
+
+
+def _save_upload(up: UploadFile, dest: Path) -> None:
+    written = 0
+    with dest.open("wb") as out:
+        while block := up.file.read(1 << 20):
+            written += len(block)
+            if written > extract.MAX_BYTES:
+                raise extract.ExtractError(f"{dest.name}: file is larger than {extract.MAX_BYTES // 1024**2}MB")
+            out.write(block)
+
+
+@app.delete("/api/files/{file_id}")
+def delete_file(file_id: int) -> dict:
+    if not kb.remove(file_id):
+        raise HTTPException(404, "No such file")
     return {"ok": True}
 
 

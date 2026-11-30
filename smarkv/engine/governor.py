@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 import psutil
@@ -19,6 +21,7 @@ from smarkv import budget, config, hardware
 from smarkv.engine import launch, runtime
 from smarkv.engine.effort import LEVELS, Level
 from smarkv.engine.server import LlamaServer, ServerError
+from smarkv.kb.embedder import Embedder
 from smarkv.models import catalog, store
 
 GB = 1024**3
@@ -52,6 +55,7 @@ class Governor:
         self.idle_unload_s = idle_unload_s if idle_unload_s is not None else self.cfg.idle_unload_minutes * 60
         self.lock = threading.RLock()
         self.busy = 0
+        self.embedder = Embedder(self.binary, self.cfg.models_path, self.hw)  # small, CPU unless indexing
         self._stop = threading.Event()
         self._watcher = threading.Thread(target=self._watch, daemon=True)
         self._watcher.start()
@@ -123,6 +127,20 @@ class Governor:
                 self.server.stop()
             self.server, self.model = None, None
 
+    @contextmanager
+    def indexing(self) -> Iterator[bool]:
+        """Bulk-embed files. Yields True when the GPU was freed for it (~46x faster than CPU).
+        Holds the lock: no answer starts meanwhile; the chat model reloads on the next question."""
+        with self.lock:
+            gpu = self.hw.best_gpu is not None
+            if gpu:
+                self.unload()
+            try:
+                yield gpu
+            finally:
+                self.embedder.release_gpu()
+                self.last_used = time.monotonic()
+
     def touch(self) -> None:
         self.last_used = time.monotonic()
 
@@ -130,20 +148,24 @@ class Governor:
         while not self._stop.wait(5):
             with self.lock:
                 idle = time.monotonic() - self.last_used
-                if self.server and self.busy == 0 and self.idle_unload_s and idle > self.idle_unload_s:
-                    self.unload()
+                if self.busy == 0 and self.idle_unload_s and idle > self.idle_unload_s:
+                    if self.server:
+                        self.unload()
+                    self.embedder.stop()
 
     def shutdown(self) -> None:
         self._stop.set()
         self.unload()
+        self.embedder.stop()
 
     # --- stats -----------------------------------------------------------------
 
     def stats(self) -> Stats:
         ram, cache = process_memory(psutil.Process().pid)
-        if self.server and self.server.proc:
-            used, mapped = process_memory(self.server.proc.pid)
-            ram, cache = ram + used, cache + mapped
+        for srv in (self.server, self.embedder.server):
+            if srv and srv.proc:
+                used, mapped = process_memory(srv.proc.pid)
+                ram, cache = ram + used, cache + mapped
         gpus = hardware.detect_gpus()
         g = max(gpus, key=lambda x: x.vram_total_mb, default=None)
         return Stats(

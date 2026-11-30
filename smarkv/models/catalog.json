@@ -40,6 +40,17 @@
       "moe": false,
       "active_fraction": 1.0,
       "profiles": ["full", "standard", "lite", "minimal"]
+    },
+    {
+      "id": "embed-0.6b",
+      "role": "embed",
+      "title": "Embedding model for searching your files (multilingual, 0.6B)",
+      "repo": "Qwen/Qwen3-Embedding-0.6B-GGUF",
+      "file": "Qwen3-Embedding-0.6B-Q8_0.gguf",
+      "size_bytes": 639150592,
+      "sha256": "06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439",
+      "license": "Apache-2.0",
+      "profiles": ["full", "standard", "lite", "minimal"]
     }
   ]
 }

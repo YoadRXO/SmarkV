@@ -7,6 +7,7 @@ Events (dicts) yielded to the UI:
   thinking  {text}
   content   {text}
   stats     {tokens, seconds, tokens_per_sec, prompt_tokens_per_sec, draft_accept}
+  sources   {items: [{n, file, text, similarity}]}  (passages from your files given to the model)
   error     {text}
 """
 
@@ -20,6 +21,8 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from smarkv.engine import effort
 from smarkv.engine.governor import Governor, GovernorError
 from smarkv.engine.server import ServerError
+from smarkv.kb import index as kb_index
+from smarkv.kb.store import Hit, KnowledgeBase
 
 SYSTEM_PROMPT = (
     "You are SmarkV, a smart, direct assistant running locally on the user's own computer. "
@@ -31,6 +34,29 @@ JUDGE_PROMPT = (
     "Check them against each other, find mistakes, and write the single best final answer. "
     "Write only the final answer, as if you were answering the user directly.\n\n{attempts}"
 )
+
+
+SOURCES_PROMPT = (
+    "\n\nExcerpts from the user's own files that may be relevant to their last message are below. "
+    "When you use one, cite it like [1]. If they don't contain the answer, say so briefly and answer "
+    "from your own knowledge.\n\n{sources}"
+)
+
+
+def _retrieval_query(messages: list[dict]) -> str:
+    users = [m["content"] for m in messages if m["role"] == "user"]
+    if not users:
+        return ""
+    # A short follow-up ("and the second one?") means little alone: add the previous question.
+    if len(users) > 1 and len(users[-1].split()) < 6:
+        return users[-2][-500:] + "\n" + users[-1]
+    return users[-1]
+
+
+def _with_sources(msgs: list[dict], hits: list[Hit]) -> list[dict]:
+    block = "\n\n".join(f"[{i + 1}] (from {h.file_name})\n{h.text}" for i, h in enumerate(hits))
+    system = {**msgs[0], "content": msgs[0]["content"] + SOURCES_PROMPT.format(sources=block)}
+    return [system, *msgs[1:]]
 
 
 def _with_system(messages: list[dict]) -> list[dict]:
@@ -49,7 +75,8 @@ def _stats(timings: dict, wall: float, tokens: int) -> dict:
     return out
 
 
-def run(gov: Governor, messages: list[dict], level_choice: str = "auto") -> Iterator[dict]:
+def run(gov: Governor, messages: list[dict], level_choice: str = "auto",
+        kb: KnowledgeBase | None = None) -> Iterator[dict]:
     user_text = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
     if level_choice == "auto":
         d = effort.detect(user_text, history_len=len(messages))
@@ -61,6 +88,17 @@ def run(gov: Governor, messages: list[dict], level_choice: str = "auto") -> Iter
 
     gov.busy += 1
     try:
+        hits: list[Hit] = []
+        if kb is not None:
+            try:
+                hits = kb_index.search(kb, gov.embedder, _retrieval_query(messages))
+            except Exception as e:  # search trouble must never block the answer
+                yield {"type": "status", "text": f"Couldn't search your files ({e}). Answering without them."}
+            if hits:
+                yield {"type": "sources", "items": [
+                    {"n": i + 1, "file": h.file_name, "text": h.text, "similarity": h.similarity}
+                    for i, h in enumerate(hits)]}
+
         model, level = gov.model_for(level)
         if not (gov.model and gov.model.id == model.id and gov.server and gov.server.running):
             yield {"type": "status", "text": f"Loading {model.title}..."}
@@ -72,6 +110,8 @@ def run(gov: Governor, messages: list[dict], level_choice: str = "auto") -> Iter
         yield {"type": "model", "id": model.id, "title": model.title}
 
         msgs = _with_system(messages)
+        if hits:
+            msgs = _with_sources(msgs, hits)
         if level.attempts > 1:
             yield from _run_max(server, msgs, level)
         else:

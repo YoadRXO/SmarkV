@@ -17,6 +17,7 @@ class FakeServer:
 
     def stream(self, msgs, *, thinking, max_tokens, temperature, top_p=0.95, seed=None):
         self.calls.append(("stream", thinking, msgs[-1]["content"][:40], seed))
+        self.last_msgs = msgs
         if thinking:
             yield {"type": "thinking", "text": "hmm..."}
         yield {"type": "content", "text": "Hello" if seed is None else f"answer {seed}"}

@@ -166,7 +166,7 @@ Each phase ends with something you can actually use.
 |---|---|---|
 | 0 ✅ | **Foundation** | Repo structure, installer, hardware detector + profiles, RAM/VRAM fit planner, model manager (download / SHA-256 verify / remove), CLI, tests + CI. Loading models into memory comes with the engine in Phase 1. |
 | 1 ✅ | **The Brain + Engine** | Prebuilt llama.cpp engine (pinned, verified, no compiling). Web chat (Hebrew/RTL aware) with live RAM/GPU/CPU meters. Effort levels Instant → Max with auto difficulty detection; Max = 2 parallel thinking attempts + judged final answer. Resource governor (one heavy model at a time, RAM check before loading, idle unload). Speculative decoding (draft model or n-gram). Auto-benchmark that saves the fastest settings. `smarkv start / ask / bench`. |
-| 2 | **Teach the AI** | Upload files → knowledge base (RAG). Then the "Train" button (QLoRA fine-tuning). |
+| 2 🚧 | **Teach the AI** | ✅ Upload files → knowledge base (RAG): PDF/Word/HTML/text/code, multilingual embeddings (GPU while indexing, CPU while chatting), hybrid meaning + keyword search in one SQLite file, answers cite [1] sources. Measured: 55-page PDF indexed in 6s, upload → answer ≈10s. Next: the "Train" button (QLoRA fine-tuning). |
 | 3 | **Teach me** | Flashcards, quizzes, summaries, spaced repetition, progress dashboard |
 | 4 | **Router + experts** | Auto-routing between brain, code, math, and vision (send it images) |
 | 5 | **Image generation** | Make images from text, fast on the 6GB GPU |

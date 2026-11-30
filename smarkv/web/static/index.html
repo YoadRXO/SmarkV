@@ -69,6 +69,35 @@
           font-weight: 600; cursor: pointer; font-size: 15px; }
   #send.stop { background: var(--max); }
   .hint { font-size: 11px; color: var(--muted); margin-top: 6px; }
+  .levels .sep { width: 1px; background: var(--line); margin: 2px 4px; }
+  .levels button.files-toggle.on { background: var(--panel2); color: var(--text); border-color: var(--normal); }
+
+  /* sources under an answer */
+  details.sources { margin-top: 8px; font-size: 13px; color: var(--muted); }
+  details.sources summary { cursor: pointer; user-select: none; }
+  .source { border-left: 2px solid var(--line); padding: 4px 10px; margin: 6px 0; }
+  .source b { color: var(--text); font-weight: 600; }
+  .source div { white-space: pre-wrap; max-height: 9em; overflow: hidden; }
+  .cite { color: var(--accent); font-weight: 600; font-size: .85em; }
+
+  /* files panel */
+  #filesPanel { position: fixed; top: 0; right: 0; bottom: 0; width: min(380px, 92vw); background: var(--panel);
+                border-left: 1px solid var(--line); box-shadow: -8px 0 24px rgba(0,0,0,.25); padding: 16px;
+                display: flex; flex-direction: column; gap: 12px; transform: translateX(105%); transition: transform .2s; z-index: 10; }
+  #filesPanel.open { transform: none; }
+  #filesPanel h2 { margin: 0; font-size: 17px; display: flex; align-items: center; justify-content: space-between; }
+  .drop { border: 2px dashed var(--line); border-radius: 12px; padding: 18px; text-align: center; color: var(--muted);
+          font-size: 13px; cursor: pointer; }
+  .drop:hover, body.dragging .drop { border-color: var(--accent); color: var(--text); }
+  #fileList { flex: 1; overflow-y: auto; margin: 0; padding: 0; list-style: none; }
+  #fileList li { display: flex; align-items: center; gap: 8px; padding: 8px 4px; border-bottom: 1px solid var(--line); font-size: 13px; }
+  #fileList li .name { flex: 1; overflow-wrap: anywhere; }
+  #fileList li .sub { color: var(--muted); font-size: 11px; }
+  #fileList button { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 16px; }
+  #fileList button:hover { color: var(--max); }
+  #uploadStatus { font-size: 12px; color: var(--muted); white-space: pre-wrap; }
+  body.dragging::after { content: "Drop files to teach SmarkV"; position: fixed; inset: 0; display: grid; place-items: center;
+                         background: rgba(20,24,33,.75); color: #fff; font-size: 22px; z-index: 20; pointer-events: none; }
 </style>
 </head>
 <body>
@@ -76,6 +105,7 @@
   <div class="logo">Smark<span>V</span></div>
   <span class="loaded" id="loaded">no model loaded</span>
   <button class="small" id="unload" title="Free all RAM and GPU memory now">Unload</button>
+  <button class="small" id="filesBtn" title="Files the AI can read">📁 Files <span id="fileCount"></span></button>
   <div class="meters">
     <div class="meter">RAM <div class="bar"><i id="ramBar"></i></div><span id="ram">-</span></div>
     <div class="meter">GPU <div class="bar"><i id="vramBar"></i></div><span id="vram">-</span></div>
@@ -83,11 +113,22 @@
   </div>
 </header>
 
+<aside id="filesPanel" aria-label="Your files">
+  <h2>Your files <button class="small" id="filesClose">Close</button></h2>
+  <div class="drop" id="drop">Drop files here or <u>choose files</u><br>PDF, Word, HTML, text, Markdown, code</div>
+  <input type="file" id="filePick" multiple hidden
+         accept=".pdf,.docx,.html,.htm,.txt,.md,.markdown,.rst,.csv,.tsv,.json,.yaml,.yml,.tex,.srt,.py,.js,.ts,.java,.c,.cpp,.cs,.go,.rs,.sql,.sh">
+  <div id="uploadStatus"></div>
+  <ul id="fileList"></ul>
+  <div class="hint">SmarkV searches these before answering and shows which passages it used. They never leave your computer.</div>
+</aside>
+
 <main id="scroller">
   <div id="chat">
     <div class="empty" id="empty">
       <h1>SmarkV</h1>
       <div>Your local AI. Ask anything, in any language.</div>
+      <div style="margin-top:8px">Drop files anywhere to teach it about them.</div>
     </div>
   </div>
 </main>
@@ -100,6 +141,8 @@
       <button data-level="normal" title="Main brain, no thinking">🟢 Normal</button>
       <button data-level="deep" title="Main brain, thinks before answering">🔵 Deep</button>
       <button data-level="max" title="Two thinking attempts in parallel, then the best answer">🔴 Max</button>
+      <span class="sep"></span>
+      <button class="files-toggle on" id="useFiles" title="Search your files before answering">📁 Use my files</button>
     </div>
     <div class="row">
       <textarea id="input" dir="auto" rows="1" placeholder="Message SmarkV..."></textarea>
@@ -120,7 +163,8 @@ function esc(s) { return s.replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">"
 function inline(s) {
   return s.replace(/`([^`\n]+)`/g, "<code>$1</code>")
           .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
-          .replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+          .replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>")
+          .replace(/\[(\d{1,2})\]/g, '<span class="cite">[$1]</span>');
 }
 function md(src) {
   const parts = esc(src).split(/```/);
@@ -167,12 +211,14 @@ function addAssistant() {
       <div class="status"></div>
       <details class="think" hidden><summary>Thinking…</summary><div></div></details>
       <div class="answer" dir="auto"></div>
+      <details class="sources" hidden><summary></summary><div></div></details>
       <div class="stats"></div></div>`;
   $("chat").appendChild(d);
   return {
     meta: d.querySelector(".meta"), status: d.querySelector(".status"),
     think: d.querySelector(".think"), thinkText: d.querySelector(".think div"),
     answer: d.querySelector(".answer"), stats: d.querySelector(".stats"),
+    sources: d.querySelector(".sources"),
   };
 }
 
@@ -190,7 +236,7 @@ async function send() {
   try {
     const res = await fetch("/api/chat", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ messages: history, level }), signal: controller.signal,
+      body: JSON.stringify({ messages: history, level, use_files: useFiles }), signal: controller.signal,
     });
     if (!res.ok) throw new Error(`Server error ${res.status}`);
     const reader = res.body.getReader();
@@ -228,6 +274,14 @@ async function send() {
             ui.stats.textContent = parts.join(" · ");
             break;
           }
+          case "sources": {
+            const names = [...new Set(ev.items.map(x => x.file))];
+            ui.sources.hidden = false;
+            ui.sources.querySelector("summary").textContent = `📎 From your files: ${names.join(", ")}`;
+            ui.sources.querySelector("div").innerHTML = ev.items.map(x =>
+              `<div class="source"><b>[${x.n}] ${esc(x.file)}</b><div dir="auto">${esc(x.text)}</div></div>`).join("");
+            break;
+          }
           case "error": ui.status.innerHTML = `<span class="error">${esc(ev.text)}</span>`; break;
         }
         scrollDown();
@@ -253,6 +307,60 @@ $("levels").onclick = e => {
   for (const x of $("levels").children) x.classList.toggle("on", x === b);
 };
 $("unload").onclick = () => fetch("/api/unload", { method: "POST" }).then(poll);
+
+// ---------- your files ----------
+let useFiles = true;
+$("useFiles").onclick = () => { useFiles = !useFiles; $("useFiles").classList.toggle("on", useFiles); };
+$("filesBtn").onclick = () => { $("filesPanel").classList.add("open"); loadFiles(); };
+$("filesClose").onclick = () => $("filesPanel").classList.remove("open");
+$("drop").onclick = () => $("filePick").click();
+$("filePick").onchange = () => { upload([...$("filePick").files]); $("filePick").value = ""; };
+
+function size(n) { return n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(0)} KB` : `${(n / 1048576).toFixed(1)} MB`; }
+async function loadFiles() {
+  try {
+    const d = await (await fetch("/api/files")).json();
+    $("fileCount").textContent = d.files.length ? `(${d.files.length})` : "";
+    $("fileList").innerHTML = d.files.map(f => `<li><div class="name" dir="auto">${esc(f.name)}
+        <div class="sub">${f.passages} passages · ${size(f.size)}</div></div>
+        <button title="Forget this file" data-id="${f.id}">✕</button></li>`).join("")
+      || `<li class="sub">No files yet.</li>`;
+    if (!d.search_available) $("uploadStatus").textContent = "The search model isn't installed. Run: smarkv models download embed-0.6b";
+  } catch {}
+}
+$("fileList").onclick = async e => {
+  const b = e.target.closest("button[data-id]"); if (!b) return;
+  const name = b.parentElement.querySelector(".name").firstChild.textContent.trim();
+  if (!confirm(`Forget "${name}"? SmarkV will no longer use it.`)) return;
+  await fetch(`/api/files/${b.dataset.id}`, { method: "DELETE" });
+  loadFiles();
+};
+async function upload(files) {
+  if (!files.length) return;
+  $("filesPanel").classList.add("open");
+  $("uploadStatus").textContent = `Reading ${files.length} file(s)…` + (controller ? " (after the current answer)" : "");
+  const fd = new FormData();
+  for (const f of files) fd.append("files", f, f.name);
+  try {
+    const res = await fetch("/api/files", { method: "POST", body: fd });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.detail || `Server error ${res.status}`);
+    $("uploadStatus").textContent = d.results.map(r => !r.ok ? `✗ ${r.error}`
+      : r.skipped ? `= ${r.name}: already added` : `✓ ${r.name}: ${r.passages} passages in ${r.seconds}s`).join("\n");
+  } catch (e) { $("uploadStatus").textContent = `✗ ${e.message}`; }
+  loadFiles(); poll();
+}
+let dragDepth = 0;
+const hasFiles = e => [...(e.dataTransfer?.types || [])].includes("Files");
+addEventListener("dragenter", e => { if (hasFiles(e)) { dragDepth++; document.body.classList.add("dragging"); } });
+addEventListener("dragleave", e => { if (hasFiles(e) && --dragDepth <= 0) { dragDepth = 0; document.body.classList.remove("dragging"); } });
+addEventListener("dragover", e => { if (hasFiles(e)) e.preventDefault(); });
+addEventListener("drop", e => {
+  if (!hasFiles(e)) return;
+  e.preventDefault(); dragDepth = 0; document.body.classList.remove("dragging");
+  upload([...e.dataTransfer.files]);
+});
+loadFiles();
 
 // ---------- live resource meters ----------
 async function poll() {
