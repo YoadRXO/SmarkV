@@ -35,6 +35,8 @@ app.add_typer(config_app, name="config")
 app.add_typer(engine_app, name="engine")
 train_app = typer.Typer(help="Train your personal model on your files (QLoRA fine-tuning).", no_args_is_help=True)
 app.add_typer(train_app, name="train")
+learn_app = typer.Typer(help="Learn your files: flashcards, quizzes, summaries, progress.", no_args_is_help=True)
+app.add_typer(learn_app, name="learn")
 kb_app = typer.Typer(help="Your files: the knowledge base the AI searches before answering.", no_args_is_help=True)
 app.add_typer(kb_app, name="kb")
 
@@ -505,6 +507,160 @@ def train_remove(name: str) -> None:
         console.print(f"[red]No personal model named {name}[/]")
         raise typer.Exit(1)
     console.print(f"[green]✓[/] Removed {name}.")
+
+
+# --- learning ------------------------------------------------------------------------
+
+def _learn_ctx():
+    from smarkv.engine.governor import Governor
+    from smarkv.kb.store import KnowledgeBase
+    from smarkv.learn.store import LearnStore
+    return Governor(idle_unload_s=0), KnowledgeBase(), LearnStore()
+
+
+def _close(*objs) -> None:
+    for o in objs:
+        (o.shutdown if hasattr(o, "shutdown") else o.close)()
+
+
+@learn_app.command("cards")
+def learn_cards(file_id: int = typer.Argument(..., help="File ID from `smarkv kb list`"),
+                passages: int = typer.Option(10, help="How many parts of the file to make cards from")) -> None:
+    """Make flashcards from one of your files."""
+    from smarkv.learn import service
+
+    gov, kb, store = _learn_ctx()
+    try:
+        for ev in service.make_cards(gov, kb, store, file_id, passages):
+            if ev["event"] == "progress":
+                console.print(f"[dim]Writing cards: {ev['done']}/{ev['total']} ({ev['items']} cards)[/]", end="\r")
+            elif ev["event"] == "done":
+                console.print(f"\n[green]✓[/] {ev['added']} new cards from {ev['file']}. "
+                              "Study them with [bold]smarkv learn review[/].")
+    except service.LearnError as e:
+        console.print(f"[red]{e}[/]")
+        raise typer.Exit(1) from None
+    finally:
+        _close(gov, kb, store)
+
+
+@learn_app.command("review")
+def learn_review(limit: int = typer.Option(30, help="Most cards in this session")) -> None:
+    """Review the cards that are due (spaced repetition)."""
+    import time
+
+    from smarkv.learn import srs
+    from smarkv.learn.store import LearnStore
+
+    store = LearnStore()
+    try:
+        cards = store.due(limit=limit)
+        if not cards:
+            st = store.stats()
+            console.print("Nothing due right now. 🎉" if st["cards"] else
+                          "No cards yet. Make some with [bold]smarkv learn cards <file-id>[/].")
+            return
+        done = 0
+        for c in cards:
+            console.rule(f"[dim]{c.file_name} · {done + 1}/{len(cards)}[/]")
+            console.print(c.front, style="bold", markup=False, highlight=False)
+            if input("  (Enter to show the answer, q to stop) ").strip().lower() == "q":
+                break
+            console.print(c.back, markup=False, highlight=False)
+            labels = srs.preview(c.state, time.time())
+            console.print("  " + "   ".join(f"[{r}] {srs.RATINGS[r]} · {labels[r]}" for r in srs.RATINGS),
+                          highlight=False, markup=False)
+            while (ans := input("  How well did you know it? 1-4 (q to stop): ").strip().lower()) not in \
+                    ("1", "2", "3", "4", "q"):
+                pass
+            if ans == "q":
+                break
+            store.review(c.id, int(ans))
+            done += 1
+        st = store.stats()
+        console.print(f"\n[green]✓[/] Reviewed {done}. Due now: {st['due']} · new: {st['new']} · "
+                      f"streak: {st['streak_days']} day(s)")
+    finally:
+        store.close()
+
+
+@learn_app.command("quiz")
+def learn_quiz(file_id: int = typer.Argument(..., help="File ID from `smarkv kb list`"),
+               n: int = typer.Option(6, "-n", help="Number of questions")) -> None:
+    """A multiple-choice quiz on one of your files."""
+    from smarkv.learn import service
+
+    gov, kb, store = _learn_ctx()
+    try:
+        console.print("[dim]Writing questions...[/]")
+        quiz = service.make_quiz(gov, kb, store, file_id, n)
+        gov.unload()
+        answers: list[int | None] = []
+        for i, q in enumerate(quiz["questions"], 1):
+            console.rule(f"[dim]Question {i}/{len(quiz['questions'])}[/]")
+            console.print(q["question"], style="bold", markup=False, highlight=False)
+            for j, o in enumerate(q["options"]):
+                console.print(f"  {'ABCD'[j]}) {o}", markup=False, highlight=False)
+            a = ""
+            while a not in ("a", "b", "c", "d", "s"):
+                a = input("  Your answer (A-D, s to skip): ").strip().lower()
+            answers.append(None if a == "s" else "abcd".index(a))
+        res = store.grade_quiz(quiz["id"], answers)
+        console.rule("Results")
+        for i, (q, r) in enumerate(zip(quiz["questions"], res["results"]), 1):
+            mark = "[green]✓[/]" if r["correct"] else "[red]✗[/]"
+            console.print(f"{mark} {i}. correct: {'ABCD'[r['answer']]}) {q['options'][r['answer']]}", highlight=False)
+            if not r["correct"] and r["explanation"]:
+                console.print(f"   [dim]{r['explanation']}[/]", highlight=False)
+        console.print(f"\n[bold]Score: {res['score']}/{res['total']}[/]")
+    except service.LearnError as e:
+        console.print(f"[red]{e}[/]")
+        raise typer.Exit(1) from None
+    finally:
+        _close(gov, kb, store)
+
+
+@learn_app.command("summary")
+def learn_summary(file_id: int = typer.Argument(..., help="File ID from `smarkv kb list`")) -> None:
+    """A study summary of one of your files (made once, then saved)."""
+    from rich.markdown import Markdown
+
+    from smarkv.learn import service
+
+    gov, kb, store = _learn_ctx()
+    try:
+        r = service.summary(gov, kb, store, file_id,
+                            progress=lambda d, t: console.print(f"[dim]Summarizing: step {d}/{t}[/]", end="\r"))
+        console.rule(r["file"])
+        console.print(Markdown(r["summary"]))
+    except service.LearnError as e:
+        console.print(f"[red]{e}[/]")
+        raise typer.Exit(1) from None
+    finally:
+        _close(gov, kb, store)
+
+
+@learn_app.command("stats")
+def learn_stats() -> None:
+    """Your progress: due cards, streak, retention, mastery per file."""
+    from smarkv.learn.store import LearnStore
+
+    store = LearnStore()
+    st = store.stats()
+    store.close()
+    ret = f"{st['retention_30d']:.0%}" if st["retention_30d"] is not None else "-"
+    quiz = f"{st['quiz_avg']:.0%} over {st['quizzes_done']}" if st["quiz_avg"] is not None else "-"
+    console.print(f"Cards: {st['cards']} (new {st['new']}, due now {st['due']}, mastered {st['mastered']})\n"
+                  f"Reviewed today: {st['reviewed_today']} · streak: {st['streak_days']} day(s) · "
+                  f"remembered (30 days): {ret} · quizzes: {quiz}\n"
+                  f"Due in the next 7 days: {' '.join(map(str, st['forecast_7d']))}")
+    if st["files"]:
+        t = Table()
+        for col in ("File", "Cards", "Learning", "Mastered"):
+            t.add_column(col)
+        for f in st["files"]:
+            t.add_row(f["file"], str(f["cards"]), str(f["learning"] or 0), str(f["mastered"] or 0))
+        console.print(t)
 
 
 # --- knowledge base ------------------------------------------------------------------

@@ -25,20 +25,25 @@ from smarkv.engine.governor import Governor
 from smarkv.kb import extract
 from smarkv.kb import index as kb_index
 from smarkv.kb.store import KnowledgeBase
+from smarkv.learn import service as learn
+from smarkv.learn import srs
+from smarkv.learn.store import LearnStore
 
 gov: Governor | None = None
 kb: KnowledgeBase | None = None
+study: LearnStore | None = None
 chat_lock = threading.Lock()  # one answer (or indexing job) at a time; a model swap must never cut one
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global gov, kb
-    mine, my_kb = Governor(), KnowledgeBase()
-    gov, kb = mine, my_kb
+    global gov, kb, study
+    mine, my_kb, my_study = Governor(), KnowledgeBase(), LearnStore()
+    gov, kb, study = mine, my_kb, my_study
     yield
     mine.shutdown()
     my_kb.close()
+    my_study.close()
 
 
 app = FastAPI(title="SmarkV", version=__version__, lifespan=lifespan)
@@ -284,6 +289,90 @@ def train_use(req: UseRequest) -> dict:
     except KeyError:
         raise HTTPException(404, "No such personal model") from None
     return {"ok": True}
+
+
+# --- learning (flashcards, quizzes, summaries) ------------------------------------------
+
+@app.get("/api/learn/stats")
+def learn_stats() -> dict:
+    return study.stats()
+
+
+@app.get("/api/learn/due")
+def learn_due(limit: int = 30) -> dict:
+    now = time.time()
+    return {"cards": [{"id": c.id, "file": c.file_name, "front": c.front, "back": c.back, "new": c.reps == 0,
+                       "buttons": {str(r): lbl for r, lbl in srs.preview(c.state, now).items()}}
+                      for c in study.due(now, limit=max(1, min(limit, 200)))]}
+
+
+class ReviewRequest(BaseModel):
+    card_id: int
+    rating: int = Field(ge=1, le=4)
+
+
+@app.post("/api/learn/review")
+def learn_review(req: ReviewRequest) -> dict:
+    try:
+        c = study.review(req.card_id, req.rating)
+    except KeyError:
+        raise HTTPException(404, "No such card") from None
+    return {"ok": True, "next_in": srs.human_gap(c.due - time.time())}
+
+
+@app.delete("/api/learn/cards/{card_id}")
+def learn_delete_card(card_id: int) -> dict:
+    if not study.delete_card(card_id):
+        raise HTTPException(404, "No such card")
+    return {"ok": True}
+
+
+class FileJob(BaseModel):
+    file_id: int
+    n: int = Field(8, ge=1, le=40)
+
+
+def _learn_call(fn):
+    """Run a study job that needs the brain: after any answer in progress, with clear errors."""
+    with chat_lock:
+        try:
+            return fn()
+        except learn.LearnError as e:
+            raise HTTPException(400, str(e)) from None
+        except Exception as e:  # engine trouble: tell the page, don't 500 with a traceback
+            raise HTTPException(503, f"The model couldn't do it: {e}") from None
+
+
+@app.post("/api/learn/cards")
+def learn_make_cards(req: FileJob) -> dict:
+    def run():
+        last = {}
+        for ev in learn.make_cards(gov, kb, study, req.file_id, passages=req.n):
+            last = ev
+        return last
+    return _learn_call(run)
+
+
+@app.post("/api/learn/quiz")
+def learn_make_quiz(req: FileJob) -> dict:
+    return _learn_call(lambda: learn.make_quiz(gov, kb, study, req.file_id, req.n))
+
+
+class QuizAnswers(BaseModel):
+    answers: list[int | None] = Field(max_length=100)
+
+
+@app.post("/api/learn/quiz/{quiz_id}/grade")
+def learn_grade(quiz_id: int, req: QuizAnswers) -> dict:
+    try:
+        return study.grade_quiz(quiz_id, req.answers)
+    except KeyError:
+        raise HTTPException(404, "No such quiz") from None
+
+
+@app.post("/api/learn/summary")
+def learn_summary(req: FileJob) -> dict:
+    return _learn_call(lambda: learn.summary(gov, kb, study, req.file_id))
 
 
 def _sse(ev: dict) -> str:

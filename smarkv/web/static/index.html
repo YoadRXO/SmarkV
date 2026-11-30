@@ -110,6 +110,49 @@
   .levels button.personal-toggle.on { background: var(--panel2); color: var(--text); border-color: var(--deep); }
   body.dragging::after { content: "Drop files to teach SmarkV"; position: fixed; inset: 0; display: grid; place-items: center;
                          background: rgba(20,24,33,.75); color: #fff; font-size: 22px; z-index: 20; pointer-events: none; }
+  /* learn view */
+  #learn { position: fixed; inset: 0; background: var(--bg); z-index: 15; display: none; flex-direction: column; }
+  #learn.open { display: flex; }
+  #learn header .tabs { display: flex; gap: 6px; }
+  #learn header .tabs button { font-size: 13px; padding: 4px 12px; border-radius: 16px; border: 1px solid var(--line);
+                               background: var(--panel2); color: var(--text); cursor: pointer; }
+  #learn header .tabs button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+  #learnBody { flex: 1; overflow-y: auto; }
+  .lpane { max-width: 760px; margin: 0 auto; padding: 24px 18px; display: none; }
+  .lpane.on { display: block; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-bottom: 18px; }
+  .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
+  .tile b { display: block; font-size: 24px; }
+  .tile span { color: var(--muted); font-size: 12px; }
+  .forecast { display: flex; gap: 6px; align-items: flex-end; height: 80px; margin: 8px 0 18px; }
+  .forecast div { flex: 1; background: var(--accent); border-radius: 4px 4px 0 0; min-height: 2px; position: relative; }
+  .forecast div::after { content: attr(data-n); position: absolute; top: -16px; width: 100%; text-align: center;
+                         font-size: 11px; color: var(--muted); }
+  .fl { font-size: 11px; color: var(--muted); display: flex; gap: 6px; } .fl span { flex: 1; text-align: center; }
+  .mastery { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .mastery td, .mastery th { padding: 6px 4px; border-bottom: 1px solid var(--line); text-align: left; }
+  .mbar { height: 6px; background: var(--panel2); border-radius: 3px; overflow: hidden; width: 120px; }
+  .mbar i { display: block; height: 100%; background: var(--normal); }
+  .flash { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 28px; min-height: 220px;
+           display: flex; flex-direction: column; gap: 14px; justify-content: center; text-align: center; font-size: 18px; }
+  .flash .back { border-top: 1px dashed var(--line); padding-top: 14px; color: var(--text); }
+  .flash .src { font-size: 12px; color: var(--muted); }
+  .rate { display: flex; gap: 8px; justify-content: center; margin-top: 14px; flex-wrap: wrap; }
+  .rate button, .bigbtn { padding: 8px 16px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel2);
+                          color: var(--text); cursor: pointer; font-size: 14px; }
+  .rate button small { display: block; color: var(--muted); font-size: 11px; }
+  .bigbtn.primary { background: var(--accent); color: #fff; border: 0; font-weight: 600; }
+  .bigbtn:disabled { opacity: .5; cursor: default; }
+  .pick { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 14px; }
+  .pick select, .pick input { padding: 7px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel);
+                              color: var(--text); font: inherit; }
+  .q { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px; margin: 10px 0; }
+  .q .opts label { display: block; padding: 6px 8px; border-radius: 8px; cursor: pointer; }
+  .q .opts label:hover { background: var(--panel2); }
+  .q.graded .right { background: color-mix(in srgb, var(--normal) 20%, transparent); }
+  .q.graded .wrong { background: color-mix(in srgb, var(--max) 20%, transparent); }
+  .q .why { color: var(--muted); font-size: 13px; margin-top: 6px; }
+  .note { color: var(--muted); font-size: 13px; }
 </style>
 </head>
 <body>
@@ -118,12 +161,45 @@
   <span class="loaded" id="loaded">no model loaded</span>
   <button class="small" id="unload" title="Free all RAM and GPU memory now">Unload</button>
   <button class="small" id="filesBtn" title="Files the AI can read">📁 Files <span id="fileCount"></span></button>
+  <button class="small" id="learnBtn" title="Flashcards, quizzes and summaries from your files">📚 Learn <span id="dueCount"></span></button>
   <div class="meters">
     <div class="meter">RAM <div class="bar"><i id="ramBar"></i></div><span id="ram">-</span></div>
     <div class="meter">GPU <div class="bar"><i id="vramBar"></i></div><span id="vram">-</span></div>
     <div class="meter">CPU <div class="bar"><i id="cpuBar"></i></div><span id="cpu">-</span></div>
   </div>
 </header>
+
+<section id="learn" aria-label="Learn">
+  <header>
+    <div class="logo">Smark<span>V</span> · Learn</div>
+    <div class="tabs" id="ltabs">
+      <button data-t="progress" class="on">📈 Progress</button><button data-t="review">🃏 Review</button>
+      <button data-t="quiz">❓ Quiz</button><button data-t="summary">📝 Summary</button>
+    </div>
+    <button class="small" id="learnClose" style="margin-left:auto">Back to chat</button>
+  </header>
+  <div id="learnBody">
+    <div class="lpane on" id="lp-progress">
+      <div class="tiles" id="tiles"></div>
+      <div class="note">Cards due in the next 7 days</div>
+      <div class="forecast" id="forecast"></div><div class="fl" id="fl"></div>
+      <div class="pick" style="margin-top:18px"><b>Make flashcards from:</b><select id="cardsFile"></select>
+        <button class="bigbtn primary" id="makeCards">Make cards</button></div>
+      <div class="note" id="makeNote"></div>
+      <table class="mastery" id="mastery"></table>
+    </div>
+    <div class="lpane" id="lp-review"><div id="reviewBox"></div></div>
+    <div class="lpane" id="lp-quiz">
+      <div class="pick"><select id="quizFile"></select><input type="number" id="quizN" value="6" min="2" max="20" style="width:70px">
+        <span class="note">questions</span><button class="bigbtn primary" id="makeQuiz">Start quiz</button></div>
+      <div id="quizBox"></div>
+    </div>
+    <div class="lpane" id="lp-summary">
+      <div class="pick"><select id="sumFile"></select><button class="bigbtn primary" id="makeSum">Summarize</button></div>
+      <div id="sumBox" class="bubble"></div>
+    </div>
+  </div>
+</section>
 
 <aside id="filesPanel" aria-label="Your files">
   <h2>Your files <button class="small" id="filesClose">Close</button></h2>
@@ -413,6 +489,118 @@ $("trainBtn").onclick = async () => {
 };
 $("trainStop").onclick = () => fetch("/api/train/stop", { method: "POST" }).then(loadTrain);
 loadTrain();
+
+// ---------- learn ----------
+const api = async (url, body) => {
+  const res = await fetch(url, body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" },
+                                                           body: JSON.stringify(body) });
+  const d = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(d.detail || `Error ${res.status}`);
+  return d;
+};
+let ltab = "progress";
+$("learnBtn").onclick = () => { $("learn").classList.add("open"); showTab(ltab); };
+$("learnClose").onclick = () => { $("learn").classList.remove("open"); refreshDue(); };
+$("ltabs").onclick = e => { const b = e.target.closest("button"); if (b) showTab(b.dataset.t); };
+function showTab(t) {
+  ltab = t;
+  for (const b of $("ltabs").children) b.classList.toggle("on", b.dataset.t === t);
+  for (const p of document.querySelectorAll(".lpane")) p.classList.toggle("on", p.id === `lp-${t}`);
+  ({ progress: loadProgress, review: startReview, quiz: fillFiles, summary: fillFiles })[t]();
+}
+async function fillFiles() {
+  const d = await api("/api/files");
+  const opts = d.files.map(f => `<option value="${f.id}">${esc(f.name)}</option>`).join("") || `<option value="">No files yet</option>`;
+  for (const id of ["cardsFile", "quizFile", "sumFile"]) { const v = $(id).value; $(id).innerHTML = opts; if (v) $(id).value = v; }
+}
+async function refreshDue() {
+  try { const s = await api("/api/learn/stats"); const n = s.due + Math.min(s.new, 20); $("dueCount").textContent = n ? `(${n})` : ""; } catch {}
+}
+async function loadProgress() {
+  fillFiles();
+  const s = await api("/api/learn/stats");
+  const pct = v => v == null ? "–" : `${Math.round(v * 100)}%`;
+  $("tiles").innerHTML = [[s.due + Math.min(s.new, 20), "to study now"], [s.cards, "cards"], [s.mastered, "mastered (3+ weeks)"],
+    [`${s.streak_days}🔥`, "day streak"], [pct(s.retention_30d), "remembered (30 days)"], [pct(s.quiz_avg), "quiz average"]]
+    .map(([v, l]) => `<div class="tile"><b>${v}</b><span>${l}</span></div>`).join("");
+  const mx = Math.max(1, ...s.forecast_7d);
+  $("forecast").innerHTML = s.forecast_7d.map(n => `<div data-n="${n}" style="height:${n / mx * 100}%"></div>`).join("");
+  const day = i => i === 0 ? "today" : new Date(Date.now() + i * 864e5).toLocaleDateString(undefined, { weekday: "short" });
+  $("fl").innerHTML = s.forecast_7d.map((_, i) => `<span>${day(i)}</span>`).join("");
+  $("mastery").innerHTML = s.files.length ? `<tr><th>File</th><th>Cards</th><th>Mastered</th><th></th></tr>` + s.files.map(f =>
+    `<tr><td dir="auto">${esc(f.file)}</td><td>${f.cards}</td><td>${f.mastered || 0}</td>
+     <td><div class="mbar"><i style="width:${(f.mastered || 0) / f.cards * 100}%"></i></div></td></tr>`).join("")
+    : `<tr><td class="note">No cards yet: pick a file above and make some.</td></tr>`;
+  refreshDue();
+}
+$("makeCards").onclick = async () => {
+  const id = +$("cardsFile").value; if (!id) return;
+  $("makeCards").disabled = true; $("makeNote").textContent = "Reading the file and writing cards (about a minute)…";
+  try { const r = await api("/api/learn/cards", { file_id: id, n: 10 });
+        $("makeNote").textContent = `✓ ${r.added} new cards from ${r.file}.`; loadProgress(); }
+  catch (e) { $("makeNote").textContent = `✗ ${e.message}`; }
+  $("makeCards").disabled = false;
+};
+let queue = [];
+async function startReview() { queue = (await api("/api/learn/due")).cards; showCard(); }
+function showCard(flipped = false) {
+  const box = $("reviewBox"), c = queue[0];
+  if (!c) { box.innerHTML = `<div class="flash">Nothing to review right now. 🎉<div class="src">Come back later, or make more cards in Progress.</div></div>`; refreshDue(); return; }
+  box.innerHTML = `<div class="note">${queue.length} to go · ${esc(c.file)}${c.new ? " · new" : ""}</div>
+    <div class="flash"><div dir="auto">${esc(c.front)}</div>${flipped ? `<div class="back" dir="auto">${esc(c.back)}</div>` : ""}</div>
+    <div class="rate">${flipped ? ["Again", "Hard", "Good", "Easy"].map((l, i) =>
+      `<button data-r="${i + 1}">${l}<small>${c.buttons[i + 1]}</small></button>`).join("")
+      : `<button class="bigbtn primary" id="flip">Show answer</button>`}</div>
+    <div class="note" style="text-align:center;margin-top:8px">Keys: space = show · 1–4 = rate</div>`;
+  if (!flipped) $("flip").onclick = () => showCard(true);
+  for (const b of box.querySelectorAll("[data-r]")) b.onclick = () => rate(+b.dataset.r);
+  box.dataset.flipped = flipped ? "1" : "";
+}
+async function rate(r) {
+  const c = queue.shift();
+  if (r === 1) queue.splice(Math.min(3, queue.length), 0, c);  // forgotten: see it again soon
+  showCard();
+  try { await api("/api/learn/review", { card_id: c.id, rating: r }); } catch {}
+}
+addEventListener("keydown", e => {
+  if (!$("learn").classList.contains("open") || ltab !== "review" || !queue.length || e.target.tagName === "INPUT") return;
+  if (e.key === " " && !$("reviewBox").dataset.flipped) { e.preventDefault(); showCard(true); }
+  else if ($("reviewBox").dataset.flipped && "1234".includes(e.key)) rate(+e.key);
+});
+let quiz = null;
+$("makeQuiz").onclick = async () => {
+  const id = +$("quizFile").value; if (!id) return;
+  $("makeQuiz").disabled = true; $("quizBox").innerHTML = `<div class="note">Writing questions (about a minute)…</div>`;
+  try {
+    quiz = await api("/api/learn/quiz", { file_id: id, n: +$("quizN").value || 6 });
+    $("quizBox").innerHTML = quiz.questions.map((q, i) => `<div class="q" data-i="${i}"><div dir="auto"><b>${i + 1}.</b> ${esc(q.question)}</div>
+      <div class="opts">${q.options.map((o, j) => `<label dir="auto"><input type="radio" name="q${i}" value="${j}"> ${esc(o)}</label>`).join("")}</div></div>`).join("")
+      + `<button class="bigbtn primary" id="gradeQuiz">Check answers</button>`;
+    $("gradeQuiz").onclick = gradeQuiz;
+  } catch (e) { $("quizBox").innerHTML = `<div class="error">✗ ${esc(e.message)}</div>`; }
+  $("makeQuiz").disabled = false;
+};
+async function gradeQuiz() {
+  const answers = quiz.questions.map((_, i) => { const c = document.querySelector(`input[name=q${i}]:checked`); return c ? +c.value : null; });
+  const r = await api(`/api/learn/quiz/${quiz.id}/grade`, { answers });
+  r.results.forEach((res, i) => {
+    const q = document.querySelector(`.q[data-i="${i}"]`); q.classList.add("graded");
+    const labels = q.querySelectorAll("label");
+    labels[res.answer].classList.add("right");
+    if (!res.correct && res.chosen != null) labels[res.chosen].classList.add("wrong");
+    if (res.explanation) q.insertAdjacentHTML("beforeend", `<div class="why" dir="auto">${res.correct ? "✓" : "✗"} ${esc(res.explanation)}</div>`);
+    for (const inp of q.querySelectorAll("input")) inp.disabled = true;
+  });
+  $("gradeQuiz").outerHTML = `<div class="tile"><b>${r.score} / ${r.total}</b><span>score</span></div>`;
+}
+$("makeSum").onclick = async () => {
+  const id = +$("sumFile").value; if (!id) return;
+  $("makeSum").disabled = true; $("sumBox").innerHTML = `<div class="note">Reading the whole file and summarizing (1–3 minutes the first time)…</div>`;
+  try { const r = await api("/api/learn/summary", { file_id: id }); $("sumBox").innerHTML = md(r.summary); }
+  catch (e) { $("sumBox").innerHTML = `<div class="error">✗ ${esc(e.message)}</div>`; }
+  $("makeSum").disabled = false;
+};
+refreshDue();
 
 let dragDepth = 0;
 const hasFiles = e => [...(e.dataTransfer?.types || [])].includes("Files");
