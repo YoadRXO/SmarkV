@@ -42,7 +42,8 @@ app.add_typer(kb_app, name="kb")
 
 console = Console()
 
-VERDICT_STYLE = {"fast": "[green]fast[/]", "ok": "[yellow]ok[/]", "slow": "[red]slow[/]", "no": "[red]won't fit[/]"}
+VERDICT_STYLE = {"fast": "[green]fast[/]", "ok": "[yellow]ok[/]", "slow": "[red]slow[/]",
+                 "ssd": "[yellow]from SSD[/]", "no": "[red]won't fit[/]"}
 
 
 def _hash_progress(model: catalog.ModelEntry) -> Progress:
@@ -600,6 +601,95 @@ def video_cmd(
         sh.copyfile(path, out)
     console.print(f"\n[green]✓[/] {out or path}  [dim]({clip.frames} frames, seed {clip.seed}, "
                   f"{clip.seconds / 60:.1f} min)[/]")
+
+
+# --- research --------------------------------------------------------------------------
+
+research_app = typer.Typer(help="Research: measure accuracy and speed, hybrid SSD/CPU/GPU, distillation.",
+                           no_args_is_help=True)
+app.add_typer(research_app, name="research")
+
+
+@research_app.command("eval")
+def research_eval(
+    level: str = typer.Option("normal", "--level", "-l", help="instant, normal, deep or auto"),
+    personal: bool = typer.Option(False, "--personal", help="Test your personal model"),
+    category: str = typer.Option(None, help="Only one category (math, facts, reasoning, hebrew, code)"),
+    label: str = typer.Option("", help="A name for this run in the history"),
+) -> None:
+    """Score a setup on the built-in benchmark (answers checked by code, not by a model)."""
+    from smarkv.engine.governor import Governor
+    from smarkv.research import evaluate, evalset
+
+    items = [i for i in evalset.ITEMS if not category or i.category == category]
+    if not items:
+        console.print(f"[red]No items in category {category!r}. Categories: {', '.join(evalset.CATEGORIES)}[/]")
+        raise typer.Exit(1)
+    gov = Governor(idle_unload_s=0)
+    try:
+        s = evaluate.run(gov, level, personal, items, label, on_item=lambda r: console.print(
+            f"{'[green]✓[/]' if r.correct else '[red]✗[/]'} {r.id:4} {r.seconds:5.1f}s", highlight=False))
+    finally:
+        gov.shutdown()
+    console.print(f"\n[bold]{s['label']}: {s['accuracy']:.0%}[/] of {s['items']} · "
+                  + " · ".join(f"{c} {v:.0%}" for c, v in s["by_category"].items())
+                  + f" · {s['avg_seconds']}s per question · {s['avg_tokens_per_sec']} words/sec")
+
+
+@research_app.command("hybrid")
+def research_hybrid(model_id: str = typer.Argument("brain-moe")) -> None:
+    """How fast is a model with less RAM (streaming from the SSD), less GPU, or no GPU? (~10-20 min)"""
+    from smarkv.research import hybrid
+
+    console.print("[dim]Each setup is a real load + answer. RAM caps simulate smaller computers.[/]")
+    try:
+        hybrid.run(model_id, log=lambda line: console.print(line, highlight=False))
+    except RuntimeError as e:
+        console.print(f"[red]{e}[/]")
+        raise typer.Exit(1) from None
+
+
+@research_app.command("distill")
+def research_distill(per_topic: int = typer.Option(6, help="Questions per topic (10 topics)"),
+                     epochs: float = typer.Option(2.0)) -> None:
+    """The brain teaches the fast model (self-instruct + QLoRA). Then: smarkv train use <name> and
+    smarkv research eval --personal to see if it helped."""
+    from smarkv.engine.governor import Governor
+    from smarkv.kb.store import KnowledgeBase
+    from smarkv.research import distill
+    from smarkv.train import env
+
+    gov, kb = Governor(idle_unload_s=0), KnowledgeBase()
+    try:
+        a = _train_events(distill.run(gov, kb, per_topic, epochs))
+    except (env.TrainerError, ValueError) as e:
+        console.print(f"\n[red]✗ {e}[/]")
+        raise typer.Exit(1) from None
+    finally:
+        gov.shutdown()
+        kb.close()
+    console.print(f"[green]✓ Student model {a['name']}[/] (not activated). Compare: "
+                  f"[bold]smarkv train use {a['name']} && smarkv research eval --personal[/]")
+
+
+@research_app.command("history")
+def research_history() -> None:
+    """Past benchmark runs, to compare setups."""
+    from smarkv.research import evaluate
+
+    runs = list(evaluate.history())
+    if not runs:
+        console.print("No runs yet: try [bold]smarkv research eval[/].")
+        return
+    t = Table(title="Benchmark history")
+    for col in ("When", "Setup", "Accuracy", "Math", "Facts", "Reasoning", "Hebrew", "Code", "s/question", "words/s"):
+        t.add_column(col)
+    for r in runs[-30:]:
+        c = r["by_category"]
+        pct = lambda k: f"{c[k]:.0%}" if k in c else "-"  # noqa: E731
+        t.add_row(r["time"], r["label"], f"{r['accuracy']:.0%}", pct("math"), pct("facts"), pct("reasoning"),
+                  pct("hebrew"), pct("code"), str(r["avg_seconds"]), str(r["avg_tokens_per_sec"]))
+    console.print(t)
 
 
 # --- voice ---------------------------------------------------------------------------

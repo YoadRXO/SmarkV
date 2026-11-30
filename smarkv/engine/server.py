@@ -99,8 +99,9 @@ def free_port() -> int:
 
 
 class LlamaServer:
-    def __init__(self, binary: Path, plan: LaunchPlan, name: str):
+    def __init__(self, binary: Path, plan: LaunchPlan, name: str, prefix: list[str] | None = None):
         self.binary = binary
+        self.prefix = prefix or []  # e.g. a memory-capped systemd scope for experiments
         self.plan = plan
         self.name = name
         self.port = free_port()
@@ -119,7 +120,7 @@ class LlamaServer:
         log = self.log_path.open("w")
         t0 = time.monotonic()
         self.proc = subprocess.Popen(
-            [str(self.binary), *self.plan.args(self.port)],
+            [*self.prefix, str(self.binary), *self.plan.args(self.port)],
             stdout=log, stderr=subprocess.STDOUT, env=env, start_new_session=True,
         )
         while time.monotonic() - t0 < timeout:

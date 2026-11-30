@@ -69,10 +69,11 @@ class Governor:
 
     # --- which model -----------------------------------------------------------
 
-    def installed(self, role: str) -> catalog.ModelEntry | None:
+    def installed(self, role: str, allow_ssd: bool = True) -> catalog.ModelEntry | None:
+        ok = ("fast", "ok", "ssd") if allow_ssd else ("fast", "ok")
         for m in catalog.load_catalog():
             if m.role == role and store.is_installed(self.cfg.models_path, m):
-                if budget.plan_fit(m, self.hw, self.cfg).verdict in ("fast", "ok"):
+                if budget.plan_fit(m, self.hw, self.cfg).verdict in ok:
                     return m
         return None
 
@@ -88,6 +89,11 @@ class Governor:
             if brain:
                 return brain, level
         else:
+            streamed = brain is not None and budget.plan_fit(brain, self.hw, self.cfg).verdict == "ssd"
+            if streamed and fast and not level.thinking:
+                # On this machine the brain would stream from the SSD (2-6 words/s): everyday answers
+                # come from the fast model; Deep/Max still use the brain for its accuracy.
+                return fast, level
             if brain:
                 return brain, level
             if fast:  # weaker machine / brain not downloaded: best effort with the fast model
@@ -106,17 +112,22 @@ class Governor:
                 raise GovernorError("The engine is not installed. Run `smarkv engine install`.")
             self.unload()
             self.media.stop()  # a chat model needs the GPU the media models were using
-            if self.voice_device == "cuda" and model.role == "brain":
-                self.stop_voice()  # the brain fills the GPU; Whisper reloads (after it) when needed
 
             fit = budget.plan_fit(model, self.hw, self.cfg)
             avail = psutil.virtual_memory().available / GB
-            if fit.ram_gb > avail * 1.15:  # mmap lets the OS page cache absorb a little
+            if fit.ram_gb > avail * 1.15 and not model.moe:  # mmap lets the OS page cache absorb a little
                 raise GovernorError(
                     f"Not enough free RAM for {model.id}: needs ~{fit.ram_gb:.1f}GB, "
                     f"{avail:.1f}GB free. Close some apps and try again.")
+            if fit.ram_gb > avail * 1.15 and on_status:  # MoE: runs, streaming experts from the SSD
+                on_status(f"Only {avail:.1f}GB of RAM free: {model.id} runs partly from the SSD (slower).")
 
-            plan = launch.plan_for(model, self.hw, self.cfg, lora=lora)
+            overrides = None
+            if model.moe and model.layers and self.voice_device == "cuda" and self.voice.running:
+                # Lean brain: all experts on the CPU (3.3GB VRAM instead of 5.8GB, measured 16-20 vs
+                # 20-23 words/s) so Whisper keeps its place on the GPU.
+                overrides = {"n_cpu_moe": model.layers}
+            plan = launch.plan_for(model, self.hw, self.cfg, overrides, lora=lora)
             if on_status:
                 on_status(f"Loading {model.title}...")
             server = LlamaServer(self.binary, plan, model.id)

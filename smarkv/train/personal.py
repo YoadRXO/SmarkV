@@ -99,11 +99,12 @@ def register(a: Adapter, make_active: bool = True) -> None:
 
 def run(gov, kb: KnowledgeBase, *, file_ids: list[int] | None = None, data_file: Path | None = None,
         max_passages: int = 40, per_passage: int = 3, epochs: float = 3.0,
-        cancel: Callable[[], bool] | None = None) -> Iterator[dict]:
+        cancel: Callable[[], bool] | None = None, name_prefix: str = "personal",
+        activate: bool = True) -> Iterator[dict]:
     """The whole "Train" button. Yields progress events; raises env.TrainerError / ValueError on failure."""
     if not env.status().ready:
         raise env.TrainerError("The trainer isn't installed yet. Run `smarkv train setup` first.")
-    name = time.strftime("personal-%Y%m%d-%H%M%S")
+    name = time.strftime(f"{name_prefix}-%Y%m%d-%H%M%S")
     run_dir = runs_dir() / name
     run_dir.mkdir(parents=True, exist_ok=True)
 
@@ -145,5 +146,5 @@ def run(gov, kb: KnowledgeBase, *, file_ids: list[int] | None = None, data_file:
     env.convert(run_dir / "adapter", out)
     a = Adapter(name=name, file=str(out), created=time.time(), examples=examples,
                 eval_before=result.get("eval_before"), eval_after=result.get("eval_after"))
-    register(a)
+    register(a, make_active=activate)
     yield {"event": "trained", **asdict(a)}

@@ -172,7 +172,18 @@ Each phase ends with something you can actually use.
 | 5 ✅ | **Image generation** | SDXL-Lightning (4 steps) + fp16-fixed VAE through diffusers in the GPU environment's long-lived media worker (CPU offload + tiled VAE for 6GB). Measured: 8.6–21s per 1024px image once loaded (first ~30s more to load). "draw …" / "צייר …" in the chat (non-English prompts translated by the brain), `smarkv image`, gallery in ~/.smarkv/images. The governor keeps one heavy GPU user at a time (chat model or media worker). |
 | 6 ✅ | **Voice** | Speech to text: Whisper large-v3-turbo (MIT) in a voice worker on the GPU (1.3s per 5s of speech; the CPU took 12.8s). It shares the GPU with the fast model (Whisper first, then llama.cpp fits the rest: 59 tok/s, ~0.7–1s per spoken turn); the brain makes way for it. Text to speech: Piper on the CPU (~25× real time): English LJSpeech (public domain) and Hebrew SASPEECH (non-commercial dataset terms, shown before download). Web: 🎤 records → 16kHz WAV in the browser → transcribed and sent; 🔊 reads answers. Round trip Hebrew/English TTS→STT: word for word. |
 | 7 ✅ (experimental) | **Video** | Wan 2.1 T2V 1.3B (Apache-2.0) at 832×480, 16 fps, 1–5s. The 5.7B-parameter UMT5 text encoder comes as a 4.1GB GGUF and runs on the CPU once per prompt; transformer and VAE take turns on the GPU; tiled VAE decode (full-frame decode ran out of GPU memory, reported by WSL as "device not ready"). Measured: ~18s per denoising step for a 2s clip → ~7 min per clip at 20 steps, plus ~3 min first load. "make a video of …" in the chat (progress shown), `smarkv video`. |
-| 8 | **Research track** | Diffusion text models, distilling our own small SmarkV models from the big ones |
+| 8 🔬 | **Research track** | Measuring before claiming: `smarkv research eval` (27 checkable questions: math, facts, reasoning, Hebrew, code run in the sandbox; history to compare setups). Baselines: fast model 93% at 1.6s/question, brain 96% at 7.3s. Hybrid SSD/RAM/CPU/GPU (`smarkv research hybrid`, RAM capped with cgroups, model evicted from cache first): the MoE brain still runs when RAM is short by streaming experts from the SSD (5.8 words/s with 10GB, 2.7 with 6GB, 1.5 with 4GB) - the fit planner now says "from SSD" instead of "won't fit", and such machines use the fast model for everyday answers and the brain for Deep/Max. All experts on the CPU uses 3.3GB VRAM instead of 5.8GB for ~10% less speed - the governor does this automatically so the brain and Whisper share the GPU. Distillation (`smarkv research distill`): the brain writes and answers ~60 questions, the fast model is fine-tuned on them, the eval compares. Diffusion text models: watched, not built - the pinned llama.cpp release has no diffusion runner and the open ones (LLaDA 8B, Dream 7B) don't fit 6GB. |
+
+### Hybrid compute: measured on the dev machine (RTX 4050 6GB, 12 threads, NVMe SSD, Qwen3-30B-A3B Q4_K_M)
+
+| Setup | Words/sec | VRAM | Notes |
+|---|---|---|---|
+| GPU + RAM, tuned (40 of 48 layers' experts on CPU) | 20–23 | 5.8GB | default after `smarkv bench` |
+| All experts on CPU, attention on GPU | 16–20 | 3.3GB | used automatically next to Whisper |
+| CPU only | 7.9 | 0 | |
+| GPU + 10GB RAM, rest from SSD | 5.8 | 5.8GB | 12GB read from the SSD per 128 words |
+| GPU + 6GB RAM, rest from SSD | 2.7 | 5.8GB | |
+| GPU + 4GB RAM, rest from SSD | 1.5 | 5.8GB | below 4GB SmarkV refuses |
 
 ## 10. Success targets (measured, not guessed)
 

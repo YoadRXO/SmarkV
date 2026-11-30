@@ -18,11 +18,12 @@ from smarkv.models.catalog import GB, ModelEntry
 
 RUNTIME_OVERHEAD_GB = 0.6  # compute buffers, CUDA context, etc.
 CONTEXT_GB = 1.0           # KV cache for a normal-length chat (8-bit cache)
+SSD_MIN_RAM_GB = 4.0       # below this even SSD streaming thrashes (1.5 words/s measured at 4GB)
 
 
 @dataclass
 class FitResult:
-    verdict: str            # "fast", "ok", "slow", "no"
+    verdict: str            # "fast", "ok", "slow", "ssd" (MoE streamed from SSD), "no"
     gpu_gb: float           # weights placed on the GPU
     ram_gb: float           # weights + buffers in RAM
     reason: str
@@ -46,6 +47,14 @@ def plan_fit(model: ModelEntry, hw: Hardware, cfg: Config) -> FitResult:
     if on_gpu == 0:
         in_ram += CONTEXT_GB
 
+    if model.moe and (in_ram > hw.ram_total_gb * 0.95 or in_ram > limit):
+        # MoE: each word uses only a few experts, so weights that don't fit in RAM are read from the SSD
+        # on demand (memory-mapped). Measured with Qwen3-30B-A3B on an NVMe SSD: 5.8 words/s with 10GB
+        # of RAM, 2.7 with 6GB, 1.5 with 4GB - slow, but it runs instead of refusing.
+        if hw.ram_total_gb < SSD_MIN_RAM_GB:
+            return FitResult("no", on_gpu, in_ram, f"needs at least {SSD_MIN_RAM_GB}GB RAM even streaming from SSD")
+        return FitResult("ssd", on_gpu, in_ram,
+                         f"needs ~{in_ram:.1f}GB RAM: runs partly from the SSD (slower, ~2-6 words/sec)")
     if in_ram > hw.ram_total_gb * 0.95:
         return FitResult("no", on_gpu, in_ram, f"needs ~{in_ram:.1f}GB RAM, machine has {hw.ram_total_gb:.1f}GB")
     if in_ram > limit:
