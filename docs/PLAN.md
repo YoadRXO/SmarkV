@@ -111,6 +111,19 @@ The engine **benchmarks your machine on first run** and picks the best split aut
 
 > Honest note: "thinking more" makes answers **smarter but takes longer**. The engine keeps **words/sec high** at every level; deeper levels just write more internal thoughts first. Easy questions stay instant.
 
+## 5b. Freedom and control (no unnecessary refusals)
+
+SmarkV is **your** AI on **your** computer, so **you** are in control:
+
+- **No extra filter layer** from SmarkV on text. The model answers directly, without lectures or "I can't help with that" for normal requests.
+- **You choose the models.** The model manager can load any compatible open model (GGUF / safetensors), including community **"less-restricted" variants** that refuse much less.
+- **You write the system prompt** (the AI's personality and rules). Defaults are neutral, not preachy.
+- **Fine-tuning** lets you shape behavior further on your own data.
+- When picking default models, we test both **smartness** and **refusal rate**. Note: some "uncensored" variants lose a bit of intelligence, so we measure and pick the best balance.
+
+**Hard limits that are always on** (non-negotiable, legal requirement for a public project):
+- Image and video generation will **never** produce sexual content involving minors, and blocks sexual deepfakes of real people. These checks are built into the image/video pipeline and are not configurable.
+
 ## 6. "Teach the AI" — two ways, used together
 
 | Way | Good for | How |
