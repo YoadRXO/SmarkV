@@ -49,12 +49,15 @@ class LaunchPlan:
             "-t", str(self.threads), "-tb", str(self.threads_batch or self.threads),
             "--jinja", "--no-webui", "--metrics",
             "--reasoning-format", "deepseek",
-            "--fit-target", str(self.fit_margin_mb),
         ]
-        if self.gpu_layers is not None:
-            a += ["-ngl", str(self.gpu_layers)]
         if self.n_cpu_moe is not None:
-            a += ["--n-cpu-moe", str(self.n_cpu_moe)]
+            # Benchmarked MoE split: all layers on GPU except the experts of the first N layers.
+            # Measured faster than --fit, which leaves VRAM unused to stay safe.
+            a += ["-ngl", "99", "--n-cpu-moe", str(self.n_cpu_moe), "-fit", "off"]
+        else:
+            a += ["--fit-target", str(self.fit_margin_mb)]
+            if self.gpu_layers is not None:
+                a += ["-ngl", str(self.gpu_layers)]
         if self.flash_attn:
             a += ["-fa", "on", "-ctk", self.kv_type, "-ctv", self.kv_type]
         else:

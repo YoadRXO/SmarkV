@@ -20,6 +20,7 @@ class ModelEntry:
     sha256: str
     license: str
     moe: bool = False
+    layers: int = 0          # transformer layers (0 = unknown); MoE tuning sweeps over these
     active_fraction: float = 1.0
     profiles: list[str] = field(default_factory=list)
 

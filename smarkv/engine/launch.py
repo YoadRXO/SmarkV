@@ -57,7 +57,9 @@ def plan_for(model: catalog.ModelEntry, hw: hardware.Hardware, cfg: Config,
         fit_margin_mb=cfg.vram_reserve_mb,
         flash_attn=True,
     )
-    spec = tuned.get("spec", "draft" if model.role == "brain" else "off")
+    # Untuned default: n-gram (free, never slower). A draft model can cost more than it saves when it
+    # takes VRAM from the main model (measured 3-9x slower on a 6GB GPU), so only the benchmark picks it.
+    spec = tuned.get("spec", "ngram" if model.role == "brain" else "off")
     draft = draft_for(model, cfg) if spec == "draft" else None
     if spec == "draft" and draft:
         plan.spec = "draft"

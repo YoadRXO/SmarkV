@@ -11,6 +11,7 @@
       "sha256": "9f1a24700a339b09c06009b729b5c809e0b64c213b8af5b711b3dbdfd0c5ba48",
       "license": "Apache-2.0",
       "moe": true,
+      "layers": 48,
       "active_fraction": 0.11,
       "profiles": ["full", "standard"]
     },

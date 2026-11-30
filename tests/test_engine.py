@@ -85,6 +85,72 @@ def test_plan_uses_tuning():
     assert plan.threads == 3 and plan.spec == "ngram"
 
 
+def test_args_tuned_moe_split_turns_fit_off():
+    a = LaunchPlan(model_path=Path("/m.gguf"), n_cpu_moe=40).args(1)
+    assert a[a.index("--n-cpu-moe") + 1] == "40"
+    assert a[a.index("-ngl") + 1] == "99"
+    assert a[a.index("-fit") + 1] == "off" and "--fit-target" not in a
+
+
+def test_plan_untuned_brain_never_defaults_to_draft(monkeypatch):
+    draft = next(m for m in catalog.load_catalog() if m.role == "draft")
+    monkeypatch.setattr(launch, "draft_for", lambda model, cfg: draft)  # draft installed
+    plan = launch.plan_for(catalog.get("brain-moe"), make_hw(), config.Config())
+    assert plan.spec == "ngram"
+
+
+def test_plan_uses_tuned_moe_split_only_with_gpu():
+    launch.save_tuning("brain-moe", {"spec": "ngram", "n_cpu_moe": 40})
+    assert launch.plan_for(catalog.get("brain-moe"), make_hw(), config.Config()).n_cpu_moe == 40
+    assert launch.plan_for(catalog.get("brain-moe"), make_hw(vram_mb=0), config.Config()).n_cpu_moe is None
+
+
+# --- MoE split sweep (bench) --------------------------------------------------------
+
+def _sweep(results: dict):
+    """Run the sweep with fake trials: results maps n_cpu_moe -> (tok/s, vram_free_mb) or 'fail'."""
+    from smarkv.engine import bench
+    tried = []
+
+    def trial(name, settings):
+        n = settings["n_cpu_moe"]
+        tried.append(n)
+        r = results.get(n, "fail")
+        if r == "fail":
+            return bench.Trial(name, settings, error="out of memory")
+        return bench.Trial(name, settings, tokens_per_sec=r[0], vram_free_mb=r[1])
+
+    start = bench.Trial("n-gram speculation", {"spec": "ngram"}, tokens_per_sec=16.0)
+    return bench._sweep_moe(catalog.get("brain-moe"), start, trial), tried
+
+
+def test_sweep_keeps_fastest_safe_split():
+    best, tried = _sweep({44: (18, 1700), 42: (17.5, 1000), 40: (22, 320), 38: (17, 330), 36: (13, 300)})
+    assert best.settings["n_cpu_moe"] == 40
+    assert tried == [44, 42, 40, 38, 36]  # stops after two trials without a new best
+
+
+def test_sweep_does_not_give_up_before_the_jump():
+    # Real numbers from a 6GB RTX 4050: no gain at 44/42, big jump at 40, VRAM spill below.
+    best, tried = _sweep({44: (15.9, 1700), 42: (16.7, 1000), 40: (22, 320), 38: (17, 330), 36: (13, 300)})
+    assert best.settings["n_cpu_moe"] == 40 and tried == [44, 42, 40, 38, 36]
+
+
+def test_sweep_rejects_split_that_leaves_too_little_vram():
+    best, tried = _sweep({44: (18, 1700), 42: (30, 100)})
+    assert best.settings["n_cpu_moe"] == 44 and tried == [44, 42]
+
+
+def test_sweep_keeps_fit_when_nothing_is_faster():
+    best, _ = _sweep({44: (15, 1700), 42: (15.5, 1000)})
+    assert "n_cpu_moe" not in best.settings
+
+
+def test_sweep_stops_at_failure():
+    best, tried = _sweep({44: (20, 1500)})
+    assert best.settings["n_cpu_moe"] == 44 and tried == [44, 42]
+
+
 # --- runtime install safety ------------------------------------------------------
 
 def test_safe_extract_blocks_path_traversal(tmp_path):

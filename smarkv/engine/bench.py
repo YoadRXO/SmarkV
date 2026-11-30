@@ -3,7 +3,8 @@
 What it compares (each one is a real load + real generation):
 - speculative decoding: off / free n-gram / draft model on GPU / draft model on CPU
 - CPU threads: physical cores vs all threads (matters for MoE experts on CPU)
-GPU layer placement and MoE expert offload are decided by llama.cpp's --fit.
+- MoE on a GPU: llama.cpp's automatic --fit vs keeping only the experts of the first N layers on
+  the CPU (fills VRAM more fully; measured ~16 -> ~22 tok/s on a 6GB GPU)
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ PROMPTS = [
     "and two example calls.",
 ]
 GEN_TOKENS = 256
+MIN_VRAM_FREE_MB = 256  # a split must leave this much VRAM free, or another app could break it
 
 
 @dataclass
@@ -34,6 +36,7 @@ class Trial:
     tokens_per_sec: float = 0
     prompt_tokens_per_sec: float = 0
     draft_accept: float | None = None
+    vram_free_mb: int | None = None
     error: str = ""
 
 
@@ -89,6 +92,8 @@ def run(model_id: str | None = None, log: Callable[[str], None] = print) -> dict
             tps, pps, acc = _measure(server)
             t.tokens_per_sec, t.prompt_tokens_per_sec = round(tps, 1), round(pps, 1)
             t.draft_accept = round(acc, 2) if acc is not None else None
+            gpus = hardware.detect_gpus()
+            t.vram_free_mb = max((g.vram_total_mb - g.vram_used_mb for g in gpus), default=None)
             extra = f", draft accepted {t.draft_accept:.0%}" if t.draft_accept is not None else ""
             log(f"  {name:<22} {t.tokens_per_sec:6.1f} tok/s  (prompt {t.prompt_tokens_per_sec:.0f} tok/s, "
                 f"load {t.load_s}s{extra})")
@@ -114,6 +119,9 @@ def run(model_id: str | None = None, log: Callable[[str], None] = print) -> dict
         if not t.error and t.tokens_per_sec > best.tokens_per_sec * 1.03:
             best = t
 
+    if model.moe and model.layers and hw.best_gpu:
+        best = _sweep_moe(model, best, trial)
+
     launch.save_tuning(model.id, best.settings)
     result = {"model": model.id, "time": time.strftime("%Y-%m-%d %H:%M"), "best": asdict(best),
               "trials": [asdict(t) for t in trials]}
@@ -122,3 +130,27 @@ def run(model_id: str | None = None, log: Callable[[str], None] = print) -> dict
         f.write(json.dumps(result) + "\n")
     log(f"Best: {best.name} at {best.tokens_per_sec} tok/s (saved, used from now on)")
     return result
+
+
+def moe_steps(layers: int) -> list[int]:
+    """n_cpu_moe values to try, from mostly-CPU towards mostly-GPU."""
+    return list(range(layers - 4, max(0, layers // 2) - 1, -2))
+
+
+def _sweep_moe(model: catalog.ModelEntry, best: Trial, trial: Callable[[str, dict], Trial]) -> Trial:
+    """Move MoE experts onto the GPU layer by layer while it gets faster and VRAM stays safe.
+    Speed is not monotonic (it jumps once enough experts fit, then drops when VRAM spills), so it
+    stops at the first failure, when VRAM gets too full, or two trials past a split that won."""
+    found, misses = False, 0
+    for n in moe_steps(model.layers):
+        t = trial(f"{best.name.split(',')[0]}, experts of {n} layers on CPU",
+                  {**best.settings, "n_cpu_moe": n})
+        if t.error or (t.vram_free_mb is not None and t.vram_free_mb < MIN_VRAM_FREE_MB):
+            break
+        if t.tokens_per_sec > best.tokens_per_sec * 1.03:
+            best, found, misses = t, True, 0
+        elif found:
+            misses += 1
+            if misses >= 2:
+                break
+    return best
