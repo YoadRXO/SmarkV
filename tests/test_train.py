@@ -194,6 +194,8 @@ def test_pipeline_with_own_data_trains_converts_and_activates(monkeypatch, tmp_p
         def stop(self):
             pass
     gov.embedder = Emb()
+    gov.media = Emb()
+    gov.stop_voice = lambda: None
     evs = list(personal.run(gov, KnowledgeBase(tmp_path / "kb.db"), data_file=data))
     assert trained["examples"] == 10
     done = evs[-1]

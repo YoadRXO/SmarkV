@@ -19,6 +19,9 @@ import time
 from pathlib import Path
 
 
+LOSS_CHUNK = 256  # answer positions per logits chunk
+
+
 def emit(**ev) -> None:
     print(json.dumps(ev, ensure_ascii=False), flush=True)
 
@@ -105,10 +108,31 @@ def main() -> int:
     emit(event="loaded", train=len(train_set), eval=len(eval_set), trainable_params=trainable,
          vram_gb=round(torch.cuda.memory_allocated() / 1024**3, 2))
 
+    inner = model.get_base_model()  # the CausalLM under the LoRA wrapper
+    from torch.utils.checkpoint import checkpoint
+
     def loss_of(ids, labels) -> torch.Tensor:
+        """Mean cross-entropy over answer tokens only, computed in chunks. A full [tokens x 152k vocab]
+        fp32 logits table (+ its gradient) for a 1k-token example ran a 6GB GPU out of memory."""
         x = torch.tensor([ids], device="cuda")
-        y = torch.tensor([labels], device="cuda")
-        return model(input_ids=x, labels=y).loss
+        hidden = inner.model(input_ids=x).last_hidden_state[0]           # [T, H]
+        y = torch.tensor(labels[1:], device="cuda")                       # token t+1 is predicted at t
+        pos = (y != -100).nonzero(as_tuple=True)[0]
+        if len(pos) == 0:
+            return hidden.sum() * 0
+        head = inner.lm_head
+
+        def chunk_loss(h, t):
+            return torch.nn.functional.cross_entropy(head(h).float(), t, reduction="sum")
+        total = hidden.new_zeros((), dtype=torch.float32)
+        for i in range(0, len(pos), LOSS_CHUNK):
+            p = pos[i:i + LOSS_CHUNK]
+            total = total + checkpoint(chunk_loss, hidden[p], y[p], use_reentrant=False)
+        return total / len(pos)
+
+    def is_oom(e: BaseException) -> bool:
+        m = str(e).lower()
+        return isinstance(e, torch.cuda.OutOfMemoryError) or "out of memory" in m or "device not ready" in m
 
     @torch.no_grad()
     def evaluate() -> float:
@@ -129,16 +153,24 @@ def main() -> int:
 
     model.train()
     order: list[int] = []
-    running = []
+    running = [0.0]
+    skipped = 0
     for step in range(steps):
         for _ in range(a.grad_accum):
             if not order:
                 order = list(range(len(train_set)))
                 random.shuffle(order)
             ids, labels = train_set[order.pop()]
-            loss = loss_of(ids, labels) / a.grad_accum
-            loss.backward()
-            running.append(loss.item() * a.grad_accum)
+            try:
+                loss = loss_of(ids, labels) / a.grad_accum
+                loss.backward()
+                running.append(loss.item() * a.grad_accum)
+            except (RuntimeError, torch.cuda.OutOfMemoryError) as e:
+                if not is_oom(e):
+                    raise
+                skipped += 1  # too long for this GPU: skip it rather than lose the whole run
+                loss = None
+                torch.cuda.empty_cache()
         torch.nn.utils.clip_grad_norm_([p for p in model.parameters() if p.requires_grad], 1.0)
         opt.step()
         sched.step()
@@ -151,7 +183,7 @@ def main() -> int:
     a.out.mkdir(parents=True, exist_ok=True)
     model.save_pretrained(a.out)
     emit(event="done", adapter=str(a.out), eval_before=round(before, 4), eval_after=round(after, 4),
-         steps=steps, seconds=round(time.monotonic() - t0, 1))
+         steps=steps, skipped=skipped, seconds=round(time.monotonic() - t0, 1))
     return 0
 
 

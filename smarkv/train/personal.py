@@ -131,6 +131,8 @@ def run(gov, kb: KnowledgeBase, *, file_ids: list[int] | None = None, data_file:
     with gov.lock:
         gov.unload()
         gov.embedder.stop()
+        gov.media.stop()   # image/video models and Whisper hold GPU memory training needs
+        gov.stop_voice()
         yield {"event": "status", "text": f"Training on {examples} examples (the chat is paused meanwhile)..."}
         result: dict = {}
         for ev in env.train(run_dir / "data.jsonl", run_dir / "adapter", epochs=epochs, cancel=cancel):
