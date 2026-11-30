@@ -76,9 +76,13 @@ def _stats(timings: dict, wall: float, tokens: int) -> dict:
 
 
 def run(gov: Governor, messages: list[dict], level_choice: str = "auto",
-        kb: KnowledgeBase | None = None) -> Iterator[dict]:
+        kb: KnowledgeBase | None = None, personal: bool = False) -> Iterator[dict]:
     user_text = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
-    if level_choice == "auto":
+    if personal:
+        # The personal model is the fast model + your adapter: it answers directly, without thinking.
+        level = effort.LEVELS["normal"]
+        yield {"type": "decision", "level": level.name, "auto": False, "reasons": ["your personal model"]}
+    elif level_choice == "auto":
         d = effort.detect(user_text, history_len=len(messages))
         yield {"type": "decision", "level": d.level, "auto": True, "reasons": d.reasons}
         level = effort.LEVELS[d.level]
@@ -99,15 +103,21 @@ def run(gov: Governor, messages: list[dict], level_choice: str = "auto",
                     {"n": i + 1, "file": h.file_name, "text": h.text, "similarity": h.similarity}
                     for i, h in enumerate(hits)]}
 
-        model, level = gov.model_for(level)
-        if not (gov.model and gov.model.id == model.id and gov.server and gov.server.running):
-            yield {"type": "status", "text": f"Loading {model.title}..."}
+        lora = None
+        if personal:
+            model, lora, title = _personal_model(gov)
+        else:
+            model, level = gov.model_for(level)
+            title = model.title
+        if not (gov.model and gov.model.id == model.id and gov.server and gov.server.running
+                and getattr(gov, "lora", None) == lora):
+            yield {"type": "status", "text": f"Loading {title}..."}
             t0 = time.monotonic()
-            server = gov.ensure(model)
+            server = gov.ensure(model, lora=lora) if lora else gov.ensure(model)
             yield {"type": "status", "text": f"Loaded in {time.monotonic() - t0:.1f}s"}
         else:
-            server = gov.ensure(model)
-        yield {"type": "model", "id": model.id, "title": model.title}
+            server = gov.ensure(model, lora=lora) if lora else gov.ensure(model)
+        yield {"type": "model", "id": "personal" if lora else model.id, "title": title}
 
         msgs = _with_system(messages)
         if hits:
@@ -123,6 +133,21 @@ def run(gov: Governor, messages: list[dict], level_choice: str = "auto",
     finally:
         gov.busy -= 1
         gov.touch()
+
+
+def _personal_model(gov: Governor):
+    from pathlib import Path
+
+    from smarkv.train import env as train_env
+    from smarkv.train import personal as personal_mod
+
+    adapter = personal_mod.active()
+    if adapter is None:
+        raise GovernorError("You don't have a personal model yet. Train one first (smarkv train run).")
+    base = gov.installed("instant")
+    if base is None or base.id != train_env.BASE_MODEL_ID:
+        raise GovernorError(f"The personal model runs on {train_env.BASE_MODEL_ID}, which isn't installed.")
+    return base, Path(adapter.file), f"your personal model ({adapter.name})"
 
 
 def _stream(server, msgs, level) -> Iterator[dict]:

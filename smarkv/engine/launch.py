@@ -42,7 +42,7 @@ def draft_for(model: catalog.ModelEntry, cfg: Config) -> catalog.ModelEntry | No
 
 
 def plan_for(model: catalog.ModelEntry, hw: hardware.Hardware, cfg: Config,
-             overrides: dict | None = None) -> LaunchPlan:
+             overrides: dict | None = None, lora: Path | None = None) -> LaunchPlan:
     tuned = {**load_tuning().get(model.id, {}), **(overrides or {})}
     threads = tuned.get("threads") or cfg.cpu_threads or hardware.default_threads(hw)
     gpu = hw.best_gpu
@@ -68,4 +68,6 @@ def plan_for(model: catalog.ModelEntry, hw: hardware.Hardware, cfg: Config,
         plan.draft_max = tuned.get("draft_max", 16)
     elif spec in ("draft", "ngram"):
         plan.spec = "ngram"  # no draft model available: free n-gram speculation instead
+    if lora:
+        plan.extra += ["--lora", str(lora)]  # a personal adapter trained on the user's files
     return plan

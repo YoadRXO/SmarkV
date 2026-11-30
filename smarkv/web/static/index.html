@@ -96,6 +96,18 @@
   #fileList button { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 16px; }
   #fileList button:hover { color: var(--max); }
   #uploadStatus { font-size: 12px; color: var(--muted); white-space: pre-wrap; }
+  #trainBox { border-top: 1px solid var(--line); padding-top: 12px; font-size: 13px; }
+  #trainBox h3 { margin: 0 0 6px; font-size: 15px; }
+  #trainBox .row2 { display: flex; gap: 8px; align-items: center; margin: 8px 0; flex-wrap: wrap; }
+  #trainBox button.primary { background: var(--accent); color: #fff; border: 0; border-radius: 8px; padding: 6px 12px;
+                             cursor: pointer; font-weight: 600; }
+  #trainBox button:disabled { opacity: .5; cursor: default; }
+  .pbar { height: 6px; background: var(--panel2); border-radius: 3px; overflow: hidden; margin: 6px 0; }
+  .pbar i { display: block; height: 100%; background: var(--normal); width: 0; transition: width .4s; }
+  #trainText { color: var(--muted); white-space: pre-wrap; }
+  #personalList label { display: flex; gap: 6px; align-items: baseline; padding: 3px 0; cursor: pointer; }
+  #personalList .sub { color: var(--muted); font-size: 11px; }
+  .levels button.personal-toggle.on { background: var(--panel2); color: var(--text); border-color: var(--deep); }
   body.dragging::after { content: "Drop files to teach SmarkV"; position: fixed; inset: 0; display: grid; place-items: center;
                          background: rgba(20,24,33,.75); color: #fff; font-size: 22px; z-index: 20; pointer-events: none; }
 </style>
@@ -120,6 +132,18 @@
          accept=".pdf,.docx,.html,.htm,.txt,.md,.markdown,.rst,.csv,.tsv,.json,.yaml,.yml,.tex,.srt,.py,.js,.ts,.java,.c,.cpp,.cs,.go,.rs,.sql,.sh">
   <div id="uploadStatus"></div>
   <ul id="fileList"></ul>
+  <section id="trainBox">
+    <h3>🎓 Personal model</h3>
+    <div class="sub">Trains a small model on your files so it answers in their language and style, even
+      without searching them. Takes ~10–20 minutes; the chat pauses meanwhile.</div>
+    <div class="row2">
+      <button class="primary" id="trainBtn">Train on my files</button>
+      <button class="small" id="trainStop" hidden>Stop</button>
+    </div>
+    <div class="pbar" id="trainBar" hidden><i></i></div>
+    <div id="trainText"></div>
+    <div id="personalList"></div>
+  </section>
   <div class="hint">SmarkV searches these before answering and shows which passages it used. They never leave your computer.</div>
 </aside>
 
@@ -143,6 +167,7 @@
       <button data-level="max" title="Two thinking attempts in parallel, then the best answer">🔴 Max</button>
       <span class="sep"></span>
       <button class="files-toggle on" id="useFiles" title="Search your files before answering">📁 Use my files</button>
+      <button class="personal-toggle" id="usePersonal" hidden title="Answer with your personal model (trained on your files)">🎓 Personal</button>
     </div>
     <div class="row">
       <textarea id="input" dir="auto" rows="1" placeholder="Message SmarkV..."></textarea>
@@ -236,7 +261,7 @@ async function send() {
   try {
     const res = await fetch("/api/chat", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ messages: history, level, use_files: useFiles }), signal: controller.signal,
+      body: JSON.stringify({ messages: history, level, use_files: useFiles, personal: usePersonal }), signal: controller.signal,
     });
     if (!res.ok) throw new Error(`Server error ${res.status}`);
     const reader = res.body.getReader();
@@ -311,7 +336,7 @@ $("unload").onclick = () => fetch("/api/unload", { method: "POST" }).then(poll);
 // ---------- your files ----------
 let useFiles = true;
 $("useFiles").onclick = () => { useFiles = !useFiles; $("useFiles").classList.toggle("on", useFiles); };
-$("filesBtn").onclick = () => { $("filesPanel").classList.add("open"); loadFiles(); };
+$("filesBtn").onclick = () => { $("filesPanel").classList.add("open"); loadFiles(); loadTrain(); };
 $("filesClose").onclick = () => $("filesPanel").classList.remove("open");
 $("drop").onclick = () => $("filePick").click();
 $("filePick").onchange = () => { upload([...$("filePick").files]); $("filePick").value = ""; };
@@ -350,6 +375,45 @@ async function upload(files) {
   } catch (e) { $("uploadStatus").textContent = `✗ ${e.message}`; }
   loadFiles(); poll();
 }
+// ---------- personal model (training) ----------
+let usePersonal = false, trainTimer = null;
+$("usePersonal").onclick = () => { usePersonal = !usePersonal; $("usePersonal").classList.toggle("on", usePersonal); };
+async function loadTrain() {
+  let d;
+  try { d = await (await fetch("/api/train")).json(); } catch { return; }
+  const j = d.job || {};
+  $("trainBtn").disabled = !!j.running || !d.installed;
+  $("trainStop").hidden = !j.running;
+  $("trainBar").hidden = !j.running && j.phase !== "done";
+  $("trainBar").querySelector("i").style.width = `${Math.round((j.progress || 0) * 100)}%`;
+  let text = d.installed ? (j.text || "") : "The trainer isn't installed yet. In a terminal run: smarkv train setup";
+  const r = j.result;
+  if (j.phase === "done" && r && r.eval_before != null)
+    text += `\nError on questions it never saw: ${r.eval_before.toFixed(2)} → ${r.eval_after.toFixed(2)} (lower is better).`;
+  $("trainText").textContent = text;
+  $("trainText").classList.toggle("error", j.phase === "error");
+  $("personalList").innerHTML = d.models.length ? `<div class="sub" style="margin-top:8px">Use:</div>` +
+    [{ name: null }, ...d.models].map(m => `<label><input type="radio" name="pm" value="${m.name ?? ""}"
+        ${d.active === m.name ? "checked" : ""}> ${m.name ? esc(m.name) : "none"}
+        ${m.name ? `<span class="sub">${m.examples} examples${m.eval_after != null ? ` · error ${m.eval_before.toFixed(2)} → ${m.eval_after.toFixed(2)}` : ""}</span>` : ""}</label>`).join("") : "";
+  $("usePersonal").hidden = !d.active;
+  if (!d.active && usePersonal) { usePersonal = false; $("usePersonal").classList.remove("on"); }
+  clearTimeout(trainTimer);
+  if (j.running) trainTimer = setTimeout(loadTrain, 1500);
+}
+$("personalList").onchange = async e => {
+  await fetch("/api/train/use", { method: "POST", headers: { "Content-Type": "application/json" },
+                                   body: JSON.stringify({ name: e.target.value || null }) });
+  loadTrain();
+};
+$("trainBtn").onclick = async () => {
+  const res = await fetch("/api/train", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+  if (!res.ok) { $("trainText").textContent = (await res.json()).detail || `Error ${res.status}`; return; }
+  loadTrain();
+};
+$("trainStop").onclick = () => fetch("/api/train/stop", { method: "POST" }).then(loadTrain);
+loadTrain();
+
 let dragDepth = 0;
 const hasFiles = e => [...(e.dataTransfer?.types || [])].includes("Files");
 addEventListener("dragenter", e => { if (hasFiles(e)) { dragDepth++; document.body.classList.add("dragging"); } });

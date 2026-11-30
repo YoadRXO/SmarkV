@@ -33,6 +33,8 @@ app.add_typer(models_app, name="models")
 engine_app = typer.Typer(help="The AI engine (llama.cpp).", no_args_is_help=True)
 app.add_typer(config_app, name="config")
 app.add_typer(engine_app, name="engine")
+train_app = typer.Typer(help="Train your personal model on your files (QLoRA fine-tuning).", no_args_is_help=True)
+app.add_typer(train_app, name="train")
 kb_app = typer.Typer(help="Your files: the knowledge base the AI searches before answering.", no_args_is_help=True)
 app.add_typer(kb_app, name="kb")
 
@@ -292,6 +294,7 @@ def ask(
     level: str = typer.Option("auto", "--level", "-l", help="auto, instant, normal, deep or max"),
     show_thinking: bool = typer.Option(False, "--think", help="Print the model's thinking too"),
     no_files: bool = typer.Option(False, "--no-files", help="Don't search your files"),
+    personal: bool = typer.Option(False, "--personal", "-p", help="Answer with your trained personal model"),
 ) -> None:
     """Ask one question in the terminal."""
     from smarkv.engine import chat as chat_engine
@@ -306,7 +309,7 @@ def ask(
     kb = None if no_files else KnowledgeBase()
     failed = False
     try:
-        for ev in chat_engine.run(gov, [{"role": "user", "content": question}], level, kb=kb):
+        for ev in chat_engine.run(gov, [{"role": "user", "content": question}], level, kb=kb, personal=personal):
             k = ev["type"]
             if k == "decision":
                 console.print(f"[dim]{LEVELS[ev['level']].icon} {ev['level']} ({', '.join(ev['reasons'])})[/]")
@@ -333,6 +336,175 @@ def ask(
             kb.close()
     if failed:
         raise typer.Exit(1)
+
+
+# --- training ------------------------------------------------------------------------
+
+@train_app.command("setup")
+def train_setup(yes: bool = typer.Option(False, "--yes", "-y")) -> None:
+    """Install the trainer: PyTorch (~4GB with CUDA), a 4-bit base model (2.7GB), the converter."""
+    from smarkv.train import env
+
+    st = env.status()
+    if st.ready:
+        console.print("[green]✓ The trainer is installed.[/]")
+        return
+    hw = hardware.detect()
+    if not hw.best_gpu:
+        console.print("[red]Training needs an NVIDIA GPU. This computer doesn't have one SmarkV can use.[/]")
+        raise typer.Exit(1)
+    if not yes and not typer.confirm(
+            f"Download and install the trainer (~{4 + env.download_bytes() / catalog.GB:.0f}GB)?", default=True):
+        raise typer.Exit(0)
+    try:
+        env.setup_venv(log=lambda m: console.print(f"[dim]{m}[/]"))
+        console.print("[green]✓[/] Training libraries")
+        with _bytes_progress("Base model + converter", env.download_bytes()) as (prog, task):
+            env.setup_base(lambda n: prog.advance(task, n))
+            env.setup_converter(lambda n: prog.advance(task, n))
+    except (env.TrainerError, Exception) as e:
+        console.print(f"[red]✗ {e}[/]")
+        raise typer.Exit(1) from None
+    console.print("[green]✓ The trainer is ready.[/] Next: [bold]smarkv train run[/]")
+
+
+def _bytes_progress(label: str, total: int):
+    from contextlib import contextmanager
+
+    @contextmanager
+    def ctx():
+        with Progress(TextColumn(label), BarColumn(), DownloadColumn(), TimeRemainingColumn(),
+                      console=console) as prog:
+            yield prog, prog.add_task(label, total=total)
+    return ctx()
+
+
+def _train_events(events) -> dict:
+    """Print training progress; returns the final 'trained' event."""
+    last: dict = {}
+    for ev in events:
+        e = ev.get("event")
+        if e == "status":
+            console.print(f"[dim]{ev['text']}[/]")
+        elif e == "data":
+            console.print(f"[dim]Writing examples: passage {ev['done']}/{ev['total']}, "
+                          f"{ev['examples']} examples, {ev['seconds']:.0f}s[/]", end="\r")
+        elif e == "data_done":
+            console.print(f"\n[green]✓[/] {ev['examples']} training examples ({ev['file']})")
+        elif e == "loaded":
+            console.print(f"[dim]Model loaded on the GPU ({ev['vram_gb']}GB): {ev['train']} examples to learn, "
+                          f"{ev['eval']} kept aside to check the result[/]")
+        elif e == "eval" and ev["when"] == "before":
+            console.print(f"[dim]Before training: error {ev['loss']:.3f} on the held-out examples[/]")
+        elif e == "step":
+            console.print(f"[dim]Training step {ev['step']}/{ev['steps']}, loss {ev['loss']:.3f}, "
+                          f"{ev['seconds']:.0f}s[/]", end="\r")
+        elif e == "eval" and ev["when"] == "after":
+            console.print(f"\n[dim]After training: error {ev['loss']:.3f}[/]")
+        elif e == "trained":
+            last = ev
+    return last
+
+
+@train_app.command("data")
+def train_data_cmd(
+    out: Path = typer.Option(Path("smarkv-training-data.jsonl"), "--out", "-o", help="Where to write the examples"),
+    passages: int = typer.Option(40, help="How many passages of your files to use"),
+) -> None:
+    """Only write the training examples, so you can read/edit them before `train run --data`."""
+    from smarkv.engine import effort
+    from smarkv.engine.governor import Governor
+    from smarkv.kb.store import KnowledgeBase
+    from smarkv.train import data as train_data
+
+    gov, kb = Governor(idle_unload_s=0), KnowledgeBase()
+    try:
+        picked = train_data.pick_passages(kb, None, passages)
+        if not picked:
+            console.print("[red]No files to learn from. Add some with `smarkv kb add`.[/]")
+            raise typer.Exit(1)
+        model, _ = gov.model_for(effort.LEVELS["normal"])
+        server = gov.ensure(model)
+        _train_events(train_data.generate(server, picked, out))
+    finally:
+        gov.shutdown()
+        kb.close()
+    console.print(f"Review or edit [bold]{out}[/], then run [bold]smarkv train run --data {out}[/]")
+
+
+@train_app.command("run")
+def train_run(
+    data: Path = typer.Option(None, "--data", help="Your own examples (JSONL) instead of generating them"),
+    passages: int = typer.Option(40, help="How many passages of your files to use"),
+    epochs: float = typer.Option(3.0, help="Passes over the examples"),
+) -> None:
+    """Train your personal model on your files (the "Train" button)."""
+    from smarkv.engine.governor import Governor
+    from smarkv.kb.store import KnowledgeBase
+    from smarkv.train import env, personal
+
+    if data and not data.is_file():
+        console.print(f"[red]{data}: not found[/]")
+        raise typer.Exit(1)
+    gov, kb = Governor(idle_unload_s=0), KnowledgeBase()
+    try:
+        a = _train_events(personal.run(gov, kb, data_file=data, max_passages=passages, epochs=epochs))
+    except (env.TrainerError, ValueError) as e:
+        console.print(f"\n[red]✗ {e}[/]")
+        raise typer.Exit(1) from None
+    finally:
+        gov.shutdown()
+        kb.close()
+    better = ""
+    if a.get("eval_before") and a.get("eval_after"):
+        better = f" (error on unseen examples {a['eval_before']:.3f} → {a['eval_after']:.3f})"
+    console.print(f"[green]✓ Trained {a['name']}{better}. It's now your active personal model.[/]")
+    console.print('Try it: [bold]smarkv ask --personal "..."[/]')
+
+
+@train_app.command("list")
+def train_list() -> None:
+    """Your trained personal models."""
+    import datetime
+
+    from smarkv.train import personal
+
+    items, act = personal.list_adapters(), personal.active()
+    if not items:
+        console.print("No personal models yet. Train one with [bold]smarkv train run[/].")
+        return
+    t = Table(title="Personal models")
+    for col in ("Name", "Active", "Examples", "Error before → after", "Created"):
+        t.add_column(col)
+    for a in items:
+        ev = f"{a.eval_before:.3f} → {a.eval_after:.3f}" if a.eval_before and a.eval_after else "-"
+        t.add_row(a.name, "✓" if act and act.name == a.name else "", str(a.examples), ev,
+                  datetime.datetime.fromtimestamp(a.created).strftime("%Y-%m-%d %H:%M"))
+    console.print(t)
+
+
+@train_app.command("use")
+def train_use(name: str = typer.Argument(..., help="A name from `smarkv train list`, or 'off'")) -> None:
+    """Choose which personal model answers (or 'off')."""
+    from smarkv.train import personal
+
+    try:
+        personal.activate(None if name == "off" else name)
+    except KeyError:
+        console.print(f"[red]No personal model named {name}[/]")
+        raise typer.Exit(1) from None
+    console.print(f"[green]✓[/] Personal model: {name}")
+
+
+@train_app.command("remove")
+def train_remove(name: str) -> None:
+    """Delete a personal model."""
+    from smarkv.train import personal
+
+    if not personal.remove(name):
+        console.print(f"[red]No personal model named {name}[/]")
+        raise typer.Exit(1)
+    console.print(f"[green]✓[/] Removed {name}.")
 
 
 # --- knowledge base ------------------------------------------------------------------

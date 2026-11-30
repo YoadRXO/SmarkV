@@ -14,6 +14,7 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 
 import psutil
 
@@ -51,6 +52,7 @@ class Governor:
         self.binary = runtime.find_server()
         self.server: LlamaServer | None = None
         self.model: catalog.ModelEntry | None = None
+        self.lora: Path | None = None  # adapter loaded on top of self.model (personal model)
         self.last_used = time.monotonic()
         self.idle_unload_s = idle_unload_s if idle_unload_s is not None else self.cfg.idle_unload_minutes * 60
         self.lock = threading.RLock()
@@ -89,10 +91,11 @@ class Governor:
 
     # --- loading ---------------------------------------------------------------
 
-    def ensure(self, model: catalog.ModelEntry, on_status=None) -> LlamaServer:
+    def ensure(self, model: catalog.ModelEntry, on_status=None, lora: Path | None = None) -> LlamaServer:
         with self.lock:
             self.last_used = time.monotonic()
-            if self.server and self.server.running and self.model and self.model.id == model.id:
+            if (self.server and self.server.running and self.model and self.model.id == model.id
+                    and self.lora == lora):
                 return self.server
             if self.binary is None:
                 raise GovernorError("The engine is not installed. Run `smarkv engine install`.")
@@ -105,7 +108,7 @@ class Governor:
                     f"Not enough free RAM for {model.id}: needs ~{fit.ram_gb:.1f}GB, "
                     f"{avail:.1f}GB free. Close some apps and try again.")
 
-            plan = launch.plan_for(model, self.hw, self.cfg)
+            plan = launch.plan_for(model, self.hw, self.cfg, lora=lora)
             if on_status:
                 on_status(f"Loading {model.title}...")
             server = LlamaServer(self.binary, plan, model.id)
@@ -118,14 +121,14 @@ class Governor:
                 plan.spec, plan.draft_path = "ngram", None
                 server = LlamaServer(self.binary, plan, model.id)
                 server.start()
-            self.server, self.model = server, model
+            self.server, self.model, self.lora = server, model, lora
             return server
 
     def unload(self) -> None:
         with self.lock:
             if self.server:
                 self.server.stop()
-            self.server, self.model = None, None
+            self.server, self.model, self.lora = None, None, None
 
     @contextmanager
     def indexing(self) -> Iterator[bool]:

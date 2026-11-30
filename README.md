@@ -14,8 +14,9 @@ SmarkV is a local AI app (work in progress) that:
 
 📋 See the full plan in [docs/PLAN.md](docs/PLAN.md).
 
-> Status: **Phase 1 done** (fast local chat with effort levels, ~20 words/sec on a 6GB laptop GPU).
-> **Phase 2 in progress**: the AI reads your files (done); the "Train" button (fine-tuning) is next.
+> Status: **Phase 2 done**: fast local chat with effort levels (~20 words/sec on a 6GB laptop GPU),
+> the AI reads your files and cites them, and the "Train" button makes a personal model from them.
+> Next: Phase 3, teaching *you* (flashcards, quizzes, spaced repetition).
 
 ## Quick start (Linux / WSL)
 
@@ -35,6 +36,9 @@ Other commands:
 smarkv kb add ~/Documents/notes  # teach it your files (PDF, Word, HTML, text, Markdown, code)
 smarkv ask "what did my notes say about the launch date?"   # answers with [1] sources
 smarkv kb list                  # the files it knows (smarkv kb remove <id> to forget one)
+smarkv train setup              # once: installs the trainer (~7GB: PyTorch + a 4-bit base model)
+smarkv train run                # makes your personal model from your files (~15-20 min, NVIDIA GPU)
+smarkv ask --personal "..."     # answer with it (the web chat has a 🎓 Personal button)
 smarkv ask "what is 17*23?"   # quick answer in the terminal
 smarkv ask -l deep "prove that √2 is irrational"
 smarkv doctor                   # what can this computer do?

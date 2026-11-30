@@ -7,6 +7,7 @@ import contextlib
 import json
 import tempfile
 import threading
+import time
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from importlib import resources
@@ -52,6 +53,7 @@ class ChatRequest(BaseModel):
     messages: list[Message] = Field(min_length=1, max_length=500)
     level: Literal["auto", "instant", "normal", "deep", "max"] = "auto"
     use_files: bool = True
+    personal: bool = False  # answer with the personal model trained on the user's files
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -91,7 +93,8 @@ async def chat(req: ChatRequest) -> StreamingResponse:
                     put(None)
                     return
         try:
-            gen = chat_engine.run(gov, messages, req.level, kb=kb if req.use_files else None)
+            gen = chat_engine.run(gov, messages, req.level, kb=kb if req.use_files else None,
+                                  personal=req.personal)
             try:
                 for ev in gen:
                     if stop.is_set():
@@ -171,6 +174,115 @@ def _save_upload(up: UploadFile, dest: Path) -> None:
 def delete_file(file_id: int) -> dict:
     if not kb.remove(file_id):
         raise HTTPException(404, "No such file")
+    return {"ok": True}
+
+
+# --- training (the "Train" button) ---------------------------------------------------
+
+class TrainJob:
+    """One training run in a background thread; the page polls its state."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.thread: threading.Thread | None = None
+        self.cancel = threading.Event()
+        self.state: dict = {"running": False}
+
+    def snapshot(self) -> dict:
+        with self.lock:
+            return dict(self.state)
+
+    def _set(self, **kw) -> None:
+        with self.lock:
+            self.state.update(kw)
+
+    def start(self, max_passages: int) -> bool:
+        with self.lock:
+            if self.state.get("running"):
+                return False
+            self.cancel.clear()
+            self.state = {"running": True, "phase": "starting", "text": "Waiting for the current answer...",
+                          "started": time.time()}
+        self.thread = threading.Thread(target=self._run, args=(max_passages,), name="smarkv-train", daemon=True)
+        self.thread.start()
+        return True
+
+    def _run(self, max_passages: int) -> None:
+        from smarkv.train import personal
+
+        try:
+            with chat_lock:  # the brain writes examples, then the GPU trains: no answers meanwhile
+                for ev in personal.run(gov, kb, max_passages=max_passages, cancel=self.cancel.is_set):
+                    e = ev.get("event")
+                    if e == "status":
+                        self._set(phase="working", text=ev["text"])
+                    elif e == "data":
+                        self._set(phase="data", text=f"Writing practice questions: {ev['done']}/{ev['total']} "
+                                                     f"passages, {ev['examples']} examples",
+                                  progress=ev["done"] / max(1, ev["total"]))
+                    elif e == "step":
+                        self._set(phase="training", text=f"Training: step {ev['step']}/{ev['steps']}",
+                                  progress=ev["step"] / max(1, ev["steps"]), loss=ev["loss"])
+                    elif e == "trained":
+                        self._set(running=False, phase="done", result=ev, progress=1,
+                                  text=f"Done: {ev['name']} is your personal model.")
+            if self.snapshot().get("running"):  # ended without a result (stopped)
+                self._set(running=False, phase="stopped", text="Training stopped.")
+        except Exception as e:  # report everything to the page; never kill the server
+            stopped = self.cancel.is_set()
+            self._set(running=False, phase="stopped" if stopped else "error",
+                      text="Training stopped." if stopped else str(e))
+
+
+train_job = TrainJob()
+
+
+@app.get("/api/train")
+def train_status() -> dict:
+    from smarkv.train import env, personal
+
+    act = personal.active()
+    return {"installed": env.status().ready, "job": train_job.snapshot(),
+            "active": act.name if act else None,
+            "models": [{"name": a.name, "examples": a.examples, "eval_before": a.eval_before,
+                        "eval_after": a.eval_after, "created": a.created} for a in personal.list_adapters()]}
+
+
+class TrainRequest(BaseModel):
+    passages: int = Field(40, ge=5, le=500)
+
+
+@app.post("/api/train")
+def train_start(req: TrainRequest) -> dict:
+    from smarkv.train import env
+
+    if not env.status().ready:
+        raise HTTPException(409, "The trainer isn't installed yet. Run `smarkv train setup` in a terminal.")
+    if not kb.files():
+        raise HTTPException(409, "Add some files first: SmarkV learns from them.")
+    if not train_job.start(req.passages):
+        raise HTTPException(409, "Training is already running.")
+    return {"ok": True}
+
+
+@app.post("/api/train/stop")
+def train_stop() -> dict:
+    train_job.cancel.set()
+    return {"ok": True}
+
+
+class UseRequest(BaseModel):
+    name: str | None = None
+
+
+@app.post("/api/train/use")
+def train_use(req: UseRequest) -> dict:
+    from smarkv.train import personal
+
+    try:
+        personal.activate(req.name)
+    except KeyError:
+        raise HTTPException(404, "No such personal model") from None
     return {"ok": True}
 
 
