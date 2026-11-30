@@ -62,7 +62,56 @@ One local app that:
 
 Specific model names are **chosen by benchmark at build time** (the field changes monthly). Every expert is swappable.
 
-## 5. "Teach the AI" — two ways, used together
+## 5. Adaptive compute engine ("think harder when it's hard")
+
+**Core rule: easy tasks use almost nothing. Hard tasks get more thinking, RAM, GPU and CPU, and give them back when they're done.**
+
+### Effort levels (picked automatically, or by you with a slider)
+
+| Level | Example | What runs | Idle → peak RAM |
+|---|---|---|---|
+| ⚡ **Instant** | "hi", "translate this word" | Tiny model only, no thinking | ~1–2GB |
+| 🟢 **Normal** | Explain, summarize, short code | Main MoE brain + speculative decoding, short thinking | ~8–12GB |
+| 🔵 **Deep** | Hard math, big code, multi-step problems | Brain in thinking mode, longer context, more layers moved to GPU, RAG + tools (it runs code/calculator to check itself) | up to ~16GB |
+| 🔴 **Max** | "Solve this, take your time" | Deep + several attempts in parallel + self-check, best answer wins | up to the limit you set |
+
+- A **difficulty detector** (part of the router) estimates how hard the request is in a few milliseconds and picks the level.
+- If the model notices mid-answer that it's harder than expected, it **escalates** to the next level.
+- Hard math/code answers are **checked by actually running them** (Python, calculator), not just "thought about". That's smarter and cheaper than thinking longer.
+
+### Resource governor (keeps everything lean)
+
+- Watches free RAM, VRAM, CPU and temperature **live**.
+- Gives resources to the current task, **frees them right after** (unloads idle models, shrinks caches).
+- Never goes over the limit you set (default: 16GB RAM), so the computer never freezes.
+- Keeps the most-used models "warm" so they start instantly.
+
+### CPU + GPU working together (both at full speed, never waiting for each other)
+
+| Job | Runs on | Why |
+|---|---|---|
+| Shared layers + attention of the brain | **GPU** | The heaviest math, GPU is fastest at it |
+| MoE experts (the big part) | **CPU + RAM** | Only ~3B active per word, the CPU handles it well with all 12 threads |
+| Draft model (speculative decoding) | **CPU** (in parallel) | Guesses next words while the GPU verifies the previous ones |
+| Router, difficulty detector, file search (RAG), embeddings | **CPU** (in parallel) | Small jobs, keep the GPU free |
+| Image generation, training | **GPU** | Pure GPU work |
+
+The engine **benchmarks your machine on first run** and picks the best split automatically (how many layers on GPU, how many CPU threads, etc.).
+
+### Efficiency tricks on every calculation
+
+- **4-bit weights** (quantization): ~4× less RAM/VRAM, almost the same quality.
+- **Compressed memory of the conversation** (8-bit KV cache): long chats use ~half the RAM.
+- **Flash attention**: faster and lighter math for long texts.
+- **Prompt caching**: what was already read (system prompt, your files) is never processed twice.
+- **Memory-mapped models**: models open from disk instantly; only the needed parts go into RAM.
+- **Mixture of Experts**: only ~10% of the brain works per word.
+- **Speculative decoding**: several words per pass.
+- Later: **early exit** (easy words skip the last layers) and **diffusion text** (whole answer at once).
+
+> Honest note: "thinking more" makes answers **smarter but takes longer**. The engine keeps **words/sec high** at every level; deeper levels just write more internal thoughts first. Easy questions stay instant.
+
+## 6. "Teach the AI" — two ways, used together
 
 | Way | Good for | How |
 |---|---|---|
@@ -73,7 +122,7 @@ Important: fine-tuning is bad at memorizing facts and RAG is great at it, so Sma
 
 The training pipeline: your files → clean → auto-generate Q&A training examples (using the main brain) → you review/approve (optional) → train → test → done.
 
-## 6. "Teach me" — the learning tool
+## 7. "Teach me" — the learning tool
 
 - Drop in files → auto-generated **summaries, flashcards, quizzes** (multiple choice + open).
 - **Spaced repetition** (FSRS algorithm): hard cards come back sooner.
@@ -81,7 +130,7 @@ The training pipeline: your files → clean → auto-generate Q&A training examp
 - "Explain it to me" mode: chat with your material and the AI quizzes you back.
 - Shared data with the AI side: one upload feeds both.
 
-## 7. Tech stack
+## 8. Tech stack
 
 | Layer | Choice | Why |
 |---|---|---|
@@ -96,14 +145,14 @@ The training pipeline: your files → clean → auto-generate Q&A training examp
 
 Languages: **Hebrew + English** from day one (model choice is tested on both).
 
-## 8. Phases
+## 9. Phases
 
 Each phase ends with something you can actually use.
 
 | # | Phase | You get |
 |---|---|---|
 | 0 | **Foundation** | Repo structure, installer, hardware detector, model manager (download/store/load/unload models) |
-| 1 | **The Brain** | Web chat with the MoE main model + speculative decoding. Measures speed (words/sec). |
+| 1 | **The Brain + Engine** | Web chat with the MoE main model + speculative decoding, CPU+GPU split, resource governor, effort levels (Instant → Max), auto-benchmark. Measures speed (words/sec). |
 | 2 | **Teach the AI** | Upload files → knowledge base (RAG). Then the "Train" button (QLoRA fine-tuning). |
 | 3 | **Teach me** | Flashcards, quizzes, summaries, spaced repetition, progress dashboard |
 | 4 | **Router + experts** | Auto-routing between brain, code, math, and vision (send it images) |
@@ -112,16 +161,18 @@ Each phase ends with something you can actually use.
 | 7 | **Video (experimental)** | Short clips from text/images |
 | 8 | **Research track** | Diffusion text models, distilling our own small SmarkV models from the big ones |
 
-## 9. Success targets (measured, not guessed)
+## 10. Success targets (measured, not guessed)
 
 - Chat: **≥ 20 words/sec** on the dev machine
 - Switching experts: **≤ 3 sec**
 - Upload a file → ask about it: **≤ 30 sec**
 - Fine-tune on a small dataset: **≤ 1 hour**
 - Image: **≤ 20 sec** each
-- Peak RAM: **≤ 16GB**
+- Peak RAM: **≤ 16GB** (Max level), idle RAM: **≤ 2GB**
+- Instant-level reply: **starts in < 0.5 sec**
+- CPU and GPU both busy during generation (no side waiting idle)
 
-## 10. Repo rules
+## 11. Repo rules
 
 - Model weights are **never committed** (too big, separate licenses); they're downloaded by the model manager into `models/` (git-ignored).
 - Every model's license is shown before download.

@@ -6,7 +6,7 @@ SmarkV is a local AI app (work in progress) that:
 
 - 🧠 **Learns from your files.** Drop them in and the AI knows them (knowledge base + one-click fine-tuning).
 - 📚 **Teaches you the same material** with flashcards, quizzes, summaries and spaced repetition.
-- ⚡ **Is fast on a normal laptop.** It keeps a library of expert models on disk and uses Mixture of Experts and speculative decoding.
+- ⚡ **Is fast and efficient on a normal laptop.** It keeps a library of expert models on disk, uses Mixture of Experts and speculative decoding, runs the CPU and GPU together, and thinks harder (using more resources) only when a task is hard.
 - 🎨 **Does more than text.** Code, math, vision and image generation are planned, then voice, then video.
 - 🔒 **Is private.** Everything runs locally and nothing goes to the cloud.
 
