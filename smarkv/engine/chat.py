@@ -8,21 +8,25 @@ Events (dicts) yielded to the UI:
   content   {text}
   stats     {tokens, seconds, tokens_per_sec, prompt_tokens_per_sec, draft_accept}
   sources   {items: [{n, file, text, similarity}]}  (passages from your files given to the model)
+  tool      {name, code, output, ok}  (the model ran Python to compute or check something)
+  escalate  {to, text}                (the fast model found the question hard: a bigger one takes over)
   error     {text}
 """
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor, wait
 
-from smarkv.engine import effort
+from smarkv.engine import effort, router
 from smarkv.engine.governor import Governor, GovernorError
 from smarkv.engine.server import ServerError
 from smarkv.kb import index as kb_index
 from smarkv.kb.store import Hit, KnowledgeBase
+from smarkv.tools.sandbox import TOOL_SPEC, run_python
 
 SYSTEM_PROMPT = (
     "You are SmarkV, a smart, direct assistant running locally on the user's own computer. "
@@ -43,8 +47,14 @@ SOURCES_PROMPT = (
 )
 
 
+ESCALATE_TOKEN = "[ESCALATE]"
+ESCALATE_HINT = (f"\n\nIf answering well needs multi-step reasoning, real math, or writing code, reply with only "
+                 f"{ESCALATE_TOKEN} and nothing else: a stronger model will answer instead.")
+MAX_TOOL_ROUNDS = 4
+
+
 def _retrieval_query(messages: list[dict]) -> str:
-    users = [m["content"] for m in messages if m["role"] == "user"]
+    users = [router.text_of(m["content"]) for m in messages if m["role"] == "user"]
     if not users:
         return ""
     # A short follow-up ("and the second one?") means little alone: add the previous question.
@@ -77,18 +87,25 @@ def _stats(timings: dict, wall: float, tokens: int) -> dict:
 
 def run(gov: Governor, messages: list[dict], level_choice: str = "auto",
         kb: KnowledgeBase | None = None, personal: bool = False) -> Iterator[dict]:
-    user_text = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
+    user_text = next((router.text_of(m["content"]) for m in reversed(messages) if m["role"] == "user"), "")
+    route = router.route(messages)
     if personal:
         # The personal model is the fast model + your adapter: it answers directly, without thinking.
         level = effort.LEVELS["normal"]
-        yield {"type": "decision", "level": level.name, "auto": False, "reasons": ["your personal model"]}
+        yield {"type": "decision", "level": level.name, "auto": False, "reasons": ["your personal model"],
+               "domain": "general"}
+    elif route.domain == "vision":
+        level = effort.LEVELS["normal"]  # the vision model answers directly
+        yield {"type": "decision", "level": level.name, "auto": level_choice == "auto",
+               "reasons": ["image: the vision expert answers"], "domain": "vision"}
     elif level_choice == "auto":
         d = effort.detect(user_text, history_len=len(messages))
-        yield {"type": "decision", "level": d.level, "auto": True, "reasons": d.reasons}
         level = effort.LEVELS[d.level]
+        yield {"type": "decision", "level": d.level, "auto": True, "reasons": d.reasons, "domain": route.domain}
     else:
         level = effort.LEVELS[level_choice]
-        yield {"type": "decision", "level": level.name, "auto": False, "reasons": ["chosen by you"]}
+        yield {"type": "decision", "level": level.name, "auto": False, "reasons": ["chosen by you"],
+               "domain": route.domain}
 
     gov.busy += 1
     try:
@@ -106,24 +123,44 @@ def run(gov: Governor, messages: list[dict], level_choice: str = "auto",
         lora = None
         if personal:
             model, lora, title = _personal_model(gov)
+        elif route.domain == "vision":
+            model = gov.installed("vision")
+            if model is None:
+                raise GovernorError("To understand images, install the vision expert: "
+                                    "smarkv models download vision-4b")
+            title = model.title
         else:
             model, level = gov.model_for(level)
             title = model.title
-        if not (gov.model and gov.model.id == model.id and gov.server and gov.server.running
-                and getattr(gov, "lora", None) == lora):
-            yield {"type": "status", "text": f"Loading {title}..."}
-            t0 = time.monotonic()
-            server = gov.ensure(model, lora=lora) if lora else gov.ensure(model)
-            yield {"type": "status", "text": f"Loaded in {time.monotonic() - t0:.1f}s"}
-        else:
-            server = gov.ensure(model, lora=lora) if lora else gov.ensure(model)
-        yield {"type": "model", "id": "personal" if lora else model.id, "title": title}
+        server = yield from _load(gov, model, title, lora)
 
         msgs = _with_system(messages)
         if hits:
             msgs = _with_sources(msgs, hits)
+        tools = None
+        if route.domain in router.SYSTEM_HINTS and model.role == "brain" and level.attempts == 1:
+            msgs = _add_to_system(msgs, router.SYSTEM_HINTS[route.domain])
+            tools = [TOOL_SPEC]
+        can_escalate = (level_choice == "auto" and not personal and route.domain != "vision"
+                        and model.role == "instant" and level.name == "instant")
+
         if level.attempts > 1:
             yield from _run_max(server, msgs, level)
+        elif can_escalate:
+            escalated = yield from _stream(server, _add_to_system(msgs, ESCALATE_HINT), level, watch_escalate=True)
+            if escalated:
+                level = effort.LEVELS["deep"]
+                yield {"type": "escalate", "to": "deep", "text": "This needs more thought: the brain takes over."}
+                model, level = gov.model_for(level)
+                server = yield from _load(gov, model, model.title, None)
+                deep_msgs = _with_sources(_with_system(messages), hits) if hits else _with_system(messages)
+                if route.domain in router.SYSTEM_HINTS and model.role == "brain":
+                    yield from _stream_tools(server, _add_to_system(deep_msgs, router.SYSTEM_HINTS[route.domain]),
+                                             level, [TOOL_SPEC])
+                else:
+                    yield from _stream(server, deep_msgs, level)
+        elif tools:
+            yield from _stream_tools(server, msgs, level, tools)
         else:
             yield from _stream(server, msgs, level)
     except (GovernorError, ServerError) as e:
@@ -133,6 +170,24 @@ def run(gov: Governor, messages: list[dict], level_choice: str = "auto",
     finally:
         gov.busy -= 1
         gov.touch()
+
+
+def _load(gov: Governor, model, title: str, lora):
+    """Make sure the model is loaded (with status events); returns the server."""
+    if not (gov.model and gov.model.id == model.id and gov.server and gov.server.running
+            and getattr(gov, "lora", None) == lora):
+        yield {"type": "status", "text": f"Loading {title}..."}
+        t0 = time.monotonic()
+        server = gov.ensure(model, lora=lora) if lora else gov.ensure(model)
+        yield {"type": "status", "text": f"Loaded in {time.monotonic() - t0:.1f}s"}
+    else:
+        server = gov.ensure(model, lora=lora) if lora else gov.ensure(model)
+    yield {"type": "model", "id": "personal" if lora else model.id, "title": title}
+    return server
+
+
+def _add_to_system(msgs: list[dict], text: str) -> list[dict]:
+    return [{**msgs[0], "content": msgs[0]["content"] + "\n\n" + text.strip()}, *msgs[1:]]
 
 
 def _personal_model(gov: Governor):
@@ -150,17 +205,88 @@ def _personal_model(gov: Governor):
     return base, Path(adapter.file), f"your personal model ({adapter.name})"
 
 
-def _stream(server, msgs, level) -> Iterator[dict]:
+def _stream(server, msgs, level, watch_escalate: bool = False):
+    """Stream an answer. With watch_escalate, the first characters are held back until it's clear the
+    model isn't asking to escalate; returns True (and stops generating) if it is."""
     t0 = time.monotonic()
     count, timings = 0, {}
-    for ev in server.stream(msgs, thinking=level.thinking, max_tokens=level.max_tokens,
-                            temperature=level.temperature):
-        if ev["type"] == "timings":
-            timings = ev
-            continue
-        count += 1
-        yield ev
+    held: list[dict] = []
+    deciding = watch_escalate
+    stream = server.stream(msgs, thinking=level.thinking, max_tokens=level.max_tokens, temperature=level.temperature)
+    try:
+        for ev in stream:
+            if ev["type"] == "timings":
+                timings = ev
+                continue
+            if ev["type"] == "tool_call":
+                continue
+            count += 1
+            if deciding:
+                held.append(ev)
+                text = "".join(e.get("text", "") for e in held if e["type"] == "content").lstrip()
+                if text.startswith(ESCALATE_TOKEN[: len(text)]) and len(text) < len(ESCALATE_TOKEN):
+                    continue  # could still become [ESCALATE]
+                if text.startswith(ESCALATE_TOKEN):
+                    return True
+                deciding = False
+                yield from held
+                continue
+            yield ev
+    finally:
+        stream.close()
+    if deciding:  # ended while still undecided (a tiny answer): show it
+        yield from held
     yield _stats(timings, time.monotonic() - t0, count)
+    return False
+
+
+def _stream_tools(server, msgs, level, tools) -> Iterator[dict]:
+    """Stream an answer, running the model's tool calls (sandboxed Python) between rounds."""
+    t0 = time.monotonic()
+    msgs = list(msgs)
+    count, timings_n = 0, 0
+    last_timings: dict = {}
+    for rnd in range(MAX_TOOL_ROUNDS + 1):
+        content, calls = [], []
+        offer = tools if rnd < MAX_TOOL_ROUNDS else None  # last round: answer with what you have
+        for ev in server.stream(msgs, thinking=level.thinking, max_tokens=level.max_tokens,
+                                temperature=level.temperature, tools=offer):
+            if ev["type"] == "timings":
+                last_timings = ev
+                timings_n += ev.get("predicted_n", 0) or 0
+            elif ev["type"] == "tool_call":
+                calls.append(ev)
+            else:
+                count += 1
+                if ev["type"] == "content":
+                    content.append(ev["text"])
+                yield ev
+        if not calls:
+            break
+        ids = [c["id"] or f"call_{rnd}_{i}" for i, c in enumerate(calls)]
+        msgs.append({"role": "assistant", "content": "".join(content), "tool_calls": [
+            {"id": i, "type": "function", "function": {"name": c["name"], "arguments": c["arguments"]}}
+            for i, c in zip(ids, calls)]})
+        for call_id, c in zip(ids, calls):
+            output, code, ok = _run_tool(c)
+            yield {"type": "tool", "name": c["name"], "code": code, "output": output, "ok": ok}
+            msgs.append({"role": "tool", "tool_call_id": call_id, "content": output})
+    st = _stats({**last_timings, "predicted_n": timings_n or count}, time.monotonic() - t0, count)
+    st["tokens_per_sec"] = round(last_timings.get("predicted_per_second", st["tokens_per_sec"]), 1)
+    yield st
+
+
+def _run_tool(call: dict) -> tuple[str, str, bool]:
+    if call["name"] != "run_python":
+        return f"Unknown tool {call['name']!r}. The only tool is run_python.", "", False
+    try:
+        code = json.loads(call["arguments"] or "{}").get("code", "")
+    except ValueError:
+        return "The tool arguments were not valid JSON. Call run_python with {\"code\": \"...\"}.", "", False
+    if not code.strip():
+        return "No code given.", "", False
+    r = run_python(code)
+    return r.for_model(), code, r.ok
 
 
 def _attempt(server, msgs, level, seed: int, cancel: threading.Event, progress: list, i: int) -> dict:

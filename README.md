@@ -14,9 +14,10 @@ SmarkV is a local AI app (work in progress) that:
 
 📋 See the full plan in [docs/PLAN.md](docs/PLAN.md).
 
-> Status: **Phase 3 done**: fast local chat with effort levels, the AI reads your files and cites them,
-> a "Train" button makes a personal model, and SmarkV teaches you with flashcards (spaced repetition),
-> quizzes, summaries and a progress dashboard. Next: Phase 4 (router + code/math/vision experts).
+> Status: **Phase 4 done**: fast local chat that routes each question to the right expert (math and code
+> answers are computed/tested by running Python in a sandbox, images go to a vision model, the fast model
+> hands hard questions to the thinking brain), reads and cites your files, trains a personal model, and
+> teaches you with flashcards, quizzes and summaries. Next: Phase 5 (image generation).
 
 ## Quick start (Linux / WSL)
 
@@ -41,7 +42,8 @@ smarkv train run                # makes your personal model from your files (~15
 smarkv ask --personal "..."     # answer with it (the web chat has a 🎓 Personal button)
 smarkv learn cards <file-id>    # flashcards from a file; then: smarkv learn review
 smarkv learn quiz <file-id>     # multiple-choice quiz · smarkv learn summary <file-id> · smarkv learn stats
-smarkv ask "what is 17*23?"   # quick answer in the terminal
+smarkv ask "what is 17*23?"   # quick answer in the terminal (math is computed, not guessed)
+smarkv ask -i photo.jpg "what's in this picture?"   # the vision expert (web: 📎 or paste an image)
 smarkv ask -l deep "prove that √2 is irrational"
 smarkv doctor                   # what can this computer do?
 smarkv models list              # models, installed or not, and if they fit

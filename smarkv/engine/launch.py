@@ -70,4 +70,9 @@ def plan_for(model: catalog.ModelEntry, hw: hardware.Hardware, cfg: Config,
         plan.spec = "ngram"  # no draft model available: free n-gram speculation instead
     if lora:
         plan.extra += ["--lora", str(lora)]  # a personal adapter trained on the user's files
+    for f in model.extra_files:
+        if "mmproj" in f["file"]:  # vision: the image encoder that turns pictures into tokens
+            plan.extra += ["--mmproj", str(store.extra_path(cfg.models_path, model, f["file"]))]
+            if not gpu:
+                plan.extra += ["--no-mmproj-offload"]
     return plan

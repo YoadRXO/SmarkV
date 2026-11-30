@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import re
 import tempfile
 import threading
 import time
@@ -16,7 +17,7 @@ from typing import Literal
 
 from fastapi import FastAPI, HTTPException, UploadFile
 from fastapi.responses import HTMLResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from smarkv import __version__
 from smarkv.engine import chat as chat_engine
@@ -49,9 +50,34 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="SmarkV", version=__version__, lifespan=lifespan)
 
 
+IMAGE_PREFIX = re.compile(r"^data:image/(png|jpeg|webp|gif);base64,")
+MAX_IMAGE_CHARS = 14_000_000  # ~10MB of image as base64
+
+
+class TextPart(BaseModel):
+    type: Literal["text"]
+    text: str = Field(max_length=200_000)
+
+
+class ImageURL(BaseModel):
+    url: str = Field(max_length=MAX_IMAGE_CHARS)
+
+    @field_validator("url")
+    @classmethod
+    def only_inline_images(cls, v: str) -> str:
+        if not IMAGE_PREFIX.match(v):  # never let the engine fetch a URL: inline PNG/JPEG/WebP/GIF only
+            raise ValueError("images must be inline data URLs (png, jpeg, webp or gif)")
+        return v
+
+
+class ImagePart(BaseModel):
+    type: Literal["image_url"]
+    image_url: ImageURL
+
+
 class Message(BaseModel):
     role: Literal["user", "assistant", "system"]
-    content: str = Field(max_length=200_000)
+    content: str | list[TextPart | ImagePart] = Field(max_length=200_000)
 
 
 class ChatRequest(BaseModel):
@@ -79,7 +105,10 @@ def status() -> dict:
 
 @app.post("/api/chat")
 async def chat(req: ChatRequest) -> StreamingResponse:
-    messages = [m.model_dump() for m in req.messages]
+    messages = [m.model_dump(exclude_none=True) for m in req.messages]
+    if sum(1 for m in messages if isinstance(m["content"], list)
+           for p in m["content"] if p["type"] == "image_url") > 8:
+        raise HTTPException(413, "Too many images in one conversation (8 at most).")
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue = asyncio.Queue()
     stop = threading.Event()  # set when the browser goes away (closed tab, stop button)

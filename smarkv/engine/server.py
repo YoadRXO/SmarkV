@@ -183,10 +183,15 @@ class LlamaServer:
                 "timings": d.get("timings", {})}
 
     def stream(self, messages: list[dict], *, thinking: bool, max_tokens: int,
-               temperature: float, top_p: float = 0.95, seed: int | None = None) -> Iterator[dict]:
-        """Yields {'type': 'thinking'|'content', 'text'} and finally {'type': 'timings', ...}.
+               temperature: float, top_p: float = 0.95, seed: int | None = None,
+               tools: list[dict] | None = None) -> Iterator[dict]:
+        """Yields {'type': 'thinking'|'content', 'text'}, {'type': 'tool_call', 'id', 'name', 'arguments'}
+        (once complete, at the end) and finally {'type': 'timings', ...}.
         Closing the iterator early closes the connection, which makes the engine stop generating."""
         body = self._body(messages, thinking, max_tokens, temperature, top_p, seed, stream=True)
+        if tools:
+            body["tools"] = tools
+        calls: dict[int, dict] = {}
         with httpx.stream("POST", f"{self.base}/v1/chat/completions", json=body, timeout=None) as r:
             r.raise_for_status()
             for line in r.iter_lines():
@@ -204,6 +209,14 @@ class LlamaServer:
                         yield {"type": "thinking", "text": delta["reasoning_content"]}
                     if delta.get("content"):
                         yield {"type": "content", "text": delta["content"]}
+                    for tc in delta.get("tool_calls") or []:  # streamed in pieces: collect them
+                        c = calls.setdefault(tc.get("index", 0), {"id": "", "name": "", "arguments": ""})
+                        c["id"] = tc.get("id") or c["id"]
+                        fn = tc.get("function") or {}
+                        c["name"] = fn.get("name") or c["name"]
+                        c["arguments"] += fn.get("arguments") or ""
+        for i in sorted(calls):
+            yield {"type": "tool_call", **calls[i]}
 
     @staticmethod
     def _body(messages, thinking, max_tokens, temperature, top_p, seed, stream) -> dict:

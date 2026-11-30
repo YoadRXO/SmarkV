@@ -23,10 +23,19 @@ class ModelEntry:
     layers: int = 0          # transformer layers (0 = unknown); MoE tuning sweeps over these
     active_fraction: float = 1.0
     profiles: list[str] = field(default_factory=list)
+    revision: str = "main"   # a commit hash pins the exact files
+    # More files the model needs (e.g. a vision projector, a text encoder, a VAE):
+    # [{"file", "size_bytes", "sha256", optional "repo", optional "revision"}]
+    extra_files: list[dict] = field(default_factory=list)
+    kind: str = "llm"        # llm | embed | image | video | stt | tts (which engine runs it)
+
+    @property
+    def total_bytes(self) -> int:
+        return self.size_bytes + sum(f["size_bytes"] for f in self.extra_files)
 
     @property
     def size_gb(self) -> float:
-        return self.size_bytes / GB
+        return self.total_bytes / GB  # everything that gets downloaded
 
 
 def load_catalog() -> list[ModelEntry]:

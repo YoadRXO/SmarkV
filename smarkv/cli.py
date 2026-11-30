@@ -86,7 +86,7 @@ def doctor() -> None:
     console.print(f"\n[bold]Profile:[/] [cyan]{prof}[/]: {desc}")
     console.print(f"[bold]RAM limit:[/] {limit:.1f}GB   [bold]CPU threads for AI:[/] {threads}")
 
-    needed = sum(m.size_bytes for m in catalog.for_profile(prof)) / catalog.GB
+    needed = sum(m.total_bytes for m in catalog.for_profile(prof)) / catalog.GB
     if hw.disk_free_gb < needed * 1.1:
         console.print(f"[red]Warning:[/] starter models need ~{needed:.0f}GB, only {hw.disk_free_gb:.0f}GB free.")
     if hw.is_wsl and hw.ram_total_gb < 15:
@@ -122,7 +122,7 @@ def _download_one(cfg: config.Config, m: catalog.ModelEntry, yes: bool) -> bool:
     try:
         with Progress(TextColumn(f"{m.id}"), BarColumn(), DownloadColumn(), TransferSpeedColumn(),
                       TimeRemainingColumn(), console=console, transient=True) as p:
-            task = p.add_task("", total=m.size_bytes)
+            task = p.add_task("", total=m.total_bytes)
             store.download(cfg.models_path, m, progress=lambda n: p.update(task, advance=n))
     except (store.VerifyError, OSError) as e:
         console.print(f"[red]✗ {m.id}: {e}[/]")
@@ -160,7 +160,7 @@ def models_verify(model_id: str) -> None:
         raise typer.Exit(1)
     try:
         with _hash_progress(m) as p:
-            task = p.add_task("Verifying", total=m.size_bytes)
+            task = p.add_task("Verifying", total=m.total_bytes)
             store.verify(cfg.models_path, m, progress=lambda n: p.update(task, advance=n))
     except store.VerifyError as e:
         console.print(f"[red]✗ {m.id}: {e}[/]")
@@ -227,7 +227,7 @@ def setup(yes: bool = typer.Option(False, "--yes", "-y", help="Download everythi
     hw = hardware.detect(cfg.models_path)
     prof, _ = hardware.profile(hw)
     picks = [m for m in catalog.for_profile(prof) if budget.plan_fit(m, hw, cfg).verdict != "no"]
-    total = sum(m.size_bytes for m in picks if not store.is_installed(cfg.models_path, m)) / catalog.GB
+    total = sum(m.total_bytes for m in picks if not store.is_installed(cfg.models_path, m)) / catalog.GB
 
     if not _engine_install(hw, yes):
         raise typer.Exit(1)
@@ -297,6 +297,7 @@ def ask(
     show_thinking: bool = typer.Option(False, "--think", help="Print the model's thinking too"),
     no_files: bool = typer.Option(False, "--no-files", help="Don't search your files"),
     personal: bool = typer.Option(False, "--personal", "-p", help="Answer with your trained personal model"),
+    image: list[Path] = typer.Option(None, "--image", "-i", help="An image to ask about (PNG/JPEG/WebP/GIF)"),
 ) -> None:
     """Ask one question in the terminal."""
     from smarkv.engine import chat as chat_engine
@@ -311,10 +312,20 @@ def ask(
     kb = None if no_files else KnowledgeBase()
     failed = False
     try:
-        for ev in chat_engine.run(gov, [{"role": "user", "content": question}], level, kb=kb, personal=personal):
+        content: str | list = question
+        if image:
+            import base64
+            import mimetypes
+            content = [{"type": "text", "text": question}]
+            for img in image:
+                mime = mimetypes.guess_type(img.name)[0] or "image/png"
+                content.append({"type": "image_url", "image_url": {
+                    "url": f"data:{mime};base64,{base64.b64encode(img.read_bytes()).decode()}"}})
+        for ev in chat_engine.run(gov, [{"role": "user", "content": content}], level, kb=kb, personal=personal):
             k = ev["type"]
             if k == "decision":
-                console.print(f"[dim]{LEVELS[ev['level']].icon} {ev['level']} ({', '.join(ev['reasons'])})[/]")
+                dom = f" · {ev['domain']}" if ev.get("domain") not in (None, "general") else ""
+                console.print(f"[dim]{LEVELS[ev['level']].icon} {ev['level']}{dom} ({', '.join(ev['reasons'])})[/]")
             elif k == "status" and ev.get("transient"):
                 console.print(f"[dim]{ev['text']}[/]", end="\r")  # progress: overwrite in place
             elif k == "status":
@@ -326,6 +337,12 @@ def ask(
             elif k == "stats":
                 extra = f", speculation hit {ev['draft_accept']:.0%}" if "draft_accept" in ev else ""
                 console.print(f"\n[dim]{ev['tokens_per_sec']} tok/s, {ev['tokens']} tokens, {ev['seconds']}s{extra}[/]")
+            elif k == "tool":
+                console.print(f"[dim]🧪 ran Python ({'ok' if ev['ok'] else 'failed'}):[/]")
+                console.print(ev["code"], style="dim cyan", markup=False, highlight=False)
+                console.print("[dim]→ " + ev["output"][:600].replace("[", "\\[") + "[/]")
+            elif k == "escalate":
+                console.print(f"\n[yellow]{ev['text']}[/]")
             elif k == "sources":
                 console.print("[dim]From your files: " + ", ".join(
                     f"[{s['n']}] {s['file']}" for s in ev["items"]) + "[/]", highlight=False)

@@ -19,6 +19,7 @@ dependencies = [
     "python-multipart>=0.0.9",
     "numpy>=1.24",
     "pypdf>=4.0",
+    "sympy>=1.12",
 ]
 
 [project.optional-dependencies]

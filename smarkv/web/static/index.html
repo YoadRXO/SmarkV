@@ -110,6 +110,20 @@
   .levels button.personal-toggle.on { background: var(--panel2); color: var(--text); border-color: var(--deep); }
   body.dragging::after { content: "Drop files to teach SmarkV"; position: fixed; inset: 0; display: grid; place-items: center;
                          background: rgba(20,24,33,.75); color: #fff; font-size: 22px; z-index: 20; pointer-events: none; }
+  /* images + tools */
+  #attach { height: 46px; width: 46px; border-radius: 12px; border: 1px solid var(--line); background: var(--panel2);
+            color: var(--text); cursor: pointer; font-size: 18px; }
+  #thumbs { display: flex; gap: 8px; flex-wrap: wrap; }
+  #thumbs:not(:empty) { margin-bottom: 8px; }
+  .thumb { position: relative; } .thumb img { height: 64px; border-radius: 8px; border: 1px solid var(--line); display: block; }
+  .thumb button { position: absolute; top: -6px; right: -6px; border-radius: 50%; border: 0; width: 20px; height: 20px;
+                  background: var(--max); color: #fff; cursor: pointer; font-size: 12px; line-height: 20px; padding: 0; }
+  .user .bubble img { max-height: 180px; max-width: 100%; border-radius: 8px; display: block; margin-top: 6px; }
+  details.tool { margin: 6px 0; font-size: 13px; border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; }
+  details.tool summary { cursor: pointer; color: var(--muted); }
+  details.tool pre { margin: 6px 0 0; max-height: 260px; overflow: auto; }
+  .badge.dom { color: var(--muted); }
+
   /* learn view */
   #learn { position: fixed; inset: 0; background: var(--bg); z-index: 15; display: none; flex-direction: column; }
   #learn.open { display: flex; }
@@ -245,7 +259,10 @@
       <button class="files-toggle on" id="useFiles" title="Search your files before answering">📁 Use my files</button>
       <button class="personal-toggle" id="usePersonal" hidden title="Answer with your personal model (trained on your files)">🎓 Personal</button>
     </div>
+    <div id="thumbs"></div>
     <div class="row">
+      <button id="attach" title="Add an image (or paste one)">📎</button>
+      <input type="file" id="imagePick" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
       <textarea id="input" dir="auto" rows="1" placeholder="Message SmarkV..."></textarea>
       <button id="send">Send</button>
     </div>
@@ -295,12 +312,13 @@ function md(src) {
 
 // ---------- UI helpers ----------
 function scrollDown() { const s = $("scroller"); if (s.scrollHeight - s.scrollTop - s.clientHeight < 200) s.scrollTop = s.scrollHeight; }
-function addUser(text) {
+function addUser(text, images = []) {
   $("empty")?.remove();
   const d = document.createElement("div");
   d.className = "msg user";
   d.innerHTML = `<div class="bubble" dir="auto"></div>`;
   d.querySelector(".bubble").textContent = text;
+  for (const src of images) { const im = document.createElement("img"); im.src = src; d.querySelector(".bubble").appendChild(im); }
   $("chat").appendChild(d);
   $("scroller").scrollTop = $("scroller").scrollHeight;
 }
@@ -311,6 +329,7 @@ function addAssistant() {
       <div class="meta"></div>
       <div class="status"></div>
       <details class="think" hidden><summary>Thinking…</summary><div></div></details>
+      <div class="tools"></div>
       <div class="answer" dir="auto"></div>
       <details class="sources" hidden><summary></summary><div></div></details>
       <div class="stats"></div></div>`;
@@ -319,17 +338,20 @@ function addAssistant() {
     meta: d.querySelector(".meta"), status: d.querySelector(".status"),
     think: d.querySelector(".think"), thinkText: d.querySelector(".think div"),
     answer: d.querySelector(".answer"), stats: d.querySelector(".stats"),
-    sources: d.querySelector(".sources"),
+    sources: d.querySelector(".sources"), tools: d.querySelector(".tools"),
   };
 }
 
 // ---------- chat ----------
 async function send() {
   const text = $("input").value.trim();
-  if (!text || controller) return;
+  if ((!text && !pending.length) || controller) return;
   $("input").value = ""; autosize();
-  addUser(text);
-  history.push({ role: "user", content: text });
+  const images = pending.splice(0); renderThumbs();
+  addUser(text, images);
+  history.push({ role: "user", content: images.length
+    ? [{ type: "text", text: text || "What's in this image?" }, ...images.map(url => ({ type: "image_url", image_url: { url } }))]
+    : text });
   const ui = addAssistant();
   let answer = "", thinking = "", t0 = performance.now(), thinkStart = null;
   controller = new AbortController();
@@ -355,6 +377,7 @@ async function send() {
         switch (ev.type) {
           case "decision":
             ui.meta.innerHTML = `<span class="badge lv-${ev.level}">${{instant:"⚡ Instant",normal:"🟢 Normal",deep:"🔵 Deep",max:"🔴 Max"}[ev.level]}</span>`
+              + (ev.domain && ev.domain !== "general" ? `<span class="badge dom">${{vision:"👁 vision",math:"🧮 math",code:"💻 code"}[ev.domain] || esc(ev.domain)}</span>` : "")
               + `<span>${ev.auto ? "auto: " : ""}${esc(ev.reasons.join(", "))}</span>`;
             break;
           case "status": ui.status.textContent = ev.text; break;
@@ -383,6 +406,15 @@ async function send() {
               `<div class="source"><b>[${x.n}] ${esc(x.file)}</b><div dir="auto">${esc(x.text)}</div></div>`).join("");
             break;
           }
+          case "tool":
+            ui.tools.insertAdjacentHTML("beforeend", `<details class="tool"><summary>🧪 Ran Python ${ev.ok ? "✓" : "✗"}</summary>
+              <pre><code>${esc(ev.code)}</code></pre><pre><code>${esc(ev.output)}</code></pre></details>`);
+            break;
+          case "escalate":
+            ui.status.textContent = ev.text;
+            ui.meta.querySelector(".badge").outerHTML = `<span class="badge lv-deep">🔵 Deep</span>`;
+            answer = ""; ui.answer.innerHTML = "";
+            break;
           case "error": ui.status.innerHTML = `<span class="error">${esc(ev.text)}</span>`; break;
         }
         scrollDown();
@@ -408,6 +440,33 @@ $("levels").onclick = e => {
   for (const x of $("levels").children) x.classList.toggle("on", x === b);
 };
 $("unload").onclick = () => fetch("/api/unload", { method: "POST" }).then(poll);
+
+// ---------- images ----------
+let pending = [];
+$("attach").onclick = () => $("imagePick").click();
+$("imagePick").onchange = () => { addImages([...$("imagePick").files]); $("imagePick").value = ""; };
+$("input").addEventListener("paste", e => {
+  const files = [...(e.clipboardData?.files || [])].filter(f => f.type.startsWith("image/"));
+  if (files.length) { e.preventDefault(); addImages(files); }
+});
+async function shrink(file, max = 1536) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((ok, bad) => { const i = new Image(); i.onload = () => ok(i); i.onerror = bad; i.src = url; });
+    const k = Math.min(1, max / Math.max(img.width, img.height));
+    const c = document.createElement("canvas"); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+    return c.toDataURL("image/jpeg", 0.9);
+  } finally { URL.revokeObjectURL(url); }
+}
+async function addImages(files) {
+  for (const f of files.slice(0, 4)) { try { pending.push(await shrink(f)); } catch {} }
+  renderThumbs();
+}
+function renderThumbs() {
+  $("thumbs").innerHTML = pending.map((src, i) => `<div class="thumb"><img src="${src}" alt=""><button data-i="${i}" title="Remove">✕</button></div>`).join("");
+}
+$("thumbs").onclick = e => { const b = e.target.closest("button[data-i]"); if (b) { pending.splice(+b.dataset.i, 1); renderThumbs(); } };
 
 // ---------- your files ----------
 let useFiles = true;
@@ -610,7 +669,9 @@ addEventListener("dragover", e => { if (hasFiles(e)) e.preventDefault(); });
 addEventListener("drop", e => {
   if (!hasFiles(e)) return;
   e.preventDefault(); dragDepth = 0; document.body.classList.remove("dragging");
-  upload([...e.dataTransfer.files]);
+  const files = [...e.dataTransfer.files];
+  if (e.target.closest("footer") && files.every(f => f.type.startsWith("image/"))) addImages(files);  // into the message
+  else upload(files);
 });
 loadFiles();
 
