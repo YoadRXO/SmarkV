@@ -113,3 +113,36 @@ def test_web_chat_endpoint(monkeypatch):
         assert client.get("/").status_code == 200
         bad = client.post("/api/chat", json={"messages": [], "level": "normal"})
         assert bad.status_code == 422
+
+
+def test_web_chat_disconnect_releases_lock(monkeypatch):
+    """A browser that leaves mid-answer must not block the next question forever."""
+    import threading
+    import time
+
+    from smarkv.web import app as web
+
+    class EndlessServer(FakeServer):
+        closed = threading.Event()
+
+        def stream(self, msgs, **kw):
+            try:
+                while True:
+                    time.sleep(0.01)
+                    yield {"type": "content", "text": "x"}
+            finally:
+                EndlessServer.closed.set()  # the stream to the engine was shut
+
+    fake = FakeGov()
+    fake.server = EndlessServer()
+    fake.stats = lambda: None
+    with TestClient(web.app) as client:
+        monkeypatch.setattr(web, "gov", fake)
+        body = {"messages": [{"role": "user", "content": "long story"}], "level": "normal"}
+        with client.stream("POST", "/api/chat", json=body) as r:
+            for line in r.iter_lines():
+                if '"content"' in line:
+                    break  # leave mid-answer
+        assert EndlessServer.closed.wait(5), "engine stream kept running after disconnect"
+        assert web.chat_lock.acquire(timeout=5), "chat lock still held after disconnect"
+        web.chat_lock.release()

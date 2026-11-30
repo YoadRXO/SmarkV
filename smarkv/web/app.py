@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import threading
 from contextlib import asynccontextmanager
@@ -59,19 +61,46 @@ def status() -> dict:
 
 
 @app.post("/api/chat")
-def chat(req: ChatRequest) -> StreamingResponse:
+async def chat(req: ChatRequest) -> StreamingResponse:
     messages = [m.model_dump() for m in req.messages]
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue = asyncio.Queue()
+    stop = threading.Event()  # set when the browser goes away (closed tab, stop button)
 
-    def events():
+    def put(ev: dict | None) -> None:
+        with contextlib.suppress(RuntimeError):  # loop already closed at shutdown
+            loop.call_soon_threadsafe(queue.put_nowait, ev)
+
+    def worker() -> None:
+        # The engine runs here, not in the response generator: if the client disconnects, the
+        # generator is abandoned and never resumed, so it must not be the one holding the lock.
         if not chat_lock.acquire(blocking=False):
-            yield _sse({"type": "status", "text": "Waiting for the previous answer to finish..."})
-            chat_lock.acquire()
+            put({"type": "status", "text": "Waiting for the previous answer to finish..."})
+            while not chat_lock.acquire(timeout=0.5):
+                if stop.is_set():
+                    put(None)
+                    return
         try:
-            for ev in chat_engine.run(gov, messages, req.level):
-                yield _sse(ev)
+            gen = chat_engine.run(gov, messages, req.level)
+            try:
+                for ev in gen:
+                    if stop.is_set():
+                        break
+                    put(ev)
+            finally:
+                gen.close()  # closes the stream to the engine, so it stops generating too
         finally:
             chat_lock.release()
+            put(None)
+
+    async def events():
+        threading.Thread(target=worker, name="smarkv-chat", daemon=True).start()
+        try:
+            while (ev := await queue.get()) is not None:
+                yield _sse(ev)
             yield _sse({"type": "done"})
+        finally:
+            stop.set()
 
     return StreamingResponse(events(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
