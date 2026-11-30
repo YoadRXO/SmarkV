@@ -15,13 +15,14 @@ class FakeServer:
     def __init__(self):
         self.calls = []
 
-    def stream(self, msgs, *, thinking, max_tokens, temperature, top_p=0.95):
-        self.calls.append(("stream", thinking, msgs[-1]["content"][:40]))
+    def stream(self, msgs, *, thinking, max_tokens, temperature, top_p=0.95, seed=None):
+        self.calls.append(("stream", thinking, msgs[-1]["content"][:40], seed))
         if thinking:
             yield {"type": "thinking", "text": "hmm..."}
-        yield {"type": "content", "text": "Hello"}
-        yield {"type": "content", "text": " world"}
-        yield {"type": "timings", "predicted_n": 2, "predicted_per_second": 50.0,
+        yield {"type": "content", "text": "Hello" if seed is None else f"answer {seed}"}
+        if seed is None:
+            yield {"type": "content", "text": " world"}
+        yield {"type": "timings", "predicted_n": 2 if seed is None else 100, "predicted_per_second": 50.0,
                "draft_n": 10, "draft_n_accepted": 7}
 
     def chat(self, msgs, *, thinking, max_tokens, temperature, top_p=0.95, seed=None):
@@ -77,14 +78,15 @@ def test_deep_thinks():
     gov = FakeGov()
     evs = events(gov, "anything", level="deep")
     assert any(e["type"] == "thinking" for e in evs)
-    assert gov.server.calls[0] == ("stream", True, "anything")
+    assert gov.server.calls[0] == ("stream", True, "anything", None)
 
 
 def test_max_runs_parallel_attempts_then_judges():
     gov = FakeGov()
     evs = events(gov, "anything", level="max")
-    chats = [c for c in gov.server.calls if c[0] == "chat"]
-    assert sorted(c[2] for c in chats) == [1000, 1001], "two attempts with different seeds"
+    attempts = [c for c in gov.server.calls if c[3] is not None]
+    assert sorted(c[3] for c in attempts) == [1000, 1001], "two attempts with different seeds"
+    assert all(c[1] for c in attempts), "attempts think"
     assert gov.server.calls[-1][0] == "stream" and gov.server.calls[-1][1] is False, "judge streams without thinking"
     thinking = "".join(e["text"] for e in evs if e["type"] == "thinking")
     assert "Attempt 1" in thinking and "Attempt 2" in thinking
@@ -146,3 +148,31 @@ def test_web_chat_disconnect_releases_lock(monkeypatch):
         assert EndlessServer.closed.wait(5), "engine stream kept running after disconnect"
         assert web.chat_lock.acquire(timeout=5), "chat lock still held after disconnect"
         web.chat_lock.release()
+
+
+def test_max_stops_attempts_when_closed_early():
+    """Closing the Max generator (user left) must stop the attempts instead of running minutes."""
+    import threading
+    import time
+
+    from smarkv.engine import effort
+
+    class SlowServer(FakeServer):
+        stopped = 0
+        lock = threading.Lock()
+
+        def stream(self, msgs, *, seed=None, **kw):
+            try:
+                while True:
+                    time.sleep(0.01)
+                    yield {"type": "thinking", "text": "."}
+            finally:
+                with SlowServer.lock:
+                    SlowServer.stopped += 1
+
+    gen = chat._run_max(SlowServer(), [{"role": "user", "content": "x"}], effort.LEVELS["max"], heartbeat_s=0.05)
+    assert next(gen)["type"] == "status"   # started
+    assert "tokens" in next(gen)["text"]   # heartbeat with progress
+    t0 = time.monotonic()
+    gen.close()
+    assert time.monotonic() - t0 < 2 and SlowServer.stopped == 2

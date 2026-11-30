@@ -2,7 +2,7 @@
 
 Events (dicts) yielded to the UI:
   decision  {level, auto, reasons}
-  status    {text}
+  status    {text, transient?}  (transient: progress that replaces the previous one)
   model     {id, title}
   thinking  {text}
   content   {text}
@@ -12,9 +12,10 @@ Events (dicts) yielded to the UI:
 
 from __future__ import annotations
 
+import threading
 import time
 from collections.abc import Iterator
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 
 from smarkv.engine import effort
 from smarkv.engine.governor import Governor, GovernorError
@@ -97,15 +98,38 @@ def _stream(server, msgs, level) -> Iterator[dict]:
     yield _stats(timings, time.monotonic() - t0, count)
 
 
-def _run_max(server, msgs, level) -> Iterator[dict]:
+def _attempt(server, msgs, level, seed: int, cancel: threading.Event, progress: list, i: int) -> dict:
+    """One Max attempt, streamed so it can be stopped between tokens (e.g. the user left)."""
+    reasoning, content, timings = [], [], {}
+    for ev in server.stream(msgs, thinking=True, max_tokens=level.max_tokens,
+                            temperature=level.temperature, seed=seed):
+        if cancel.is_set():
+            break  # leaving the loop closes the stream: the engine stops this attempt
+        if ev["type"] == "timings":
+            timings = ev
+        else:
+            (reasoning if ev["type"] == "thinking" else content).append(ev["text"])
+            progress[i] += 1
+    return {"content": "".join(content), "reasoning": "".join(reasoning), "timings": timings}
+
+
+def _run_max(server, msgs, level, heartbeat_s: float = 5) -> Iterator[dict]:
     """Several thinking attempts in parallel (server has 2 slots), then one judged final answer."""
     n = level.attempts
     yield {"type": "status", "text": f"Max: {n} attempts thinking in parallel..."}
     t0 = time.monotonic()
-    with ThreadPoolExecutor(n) as pool:
-        futures = [pool.submit(server.chat, msgs, thinking=True, max_tokens=level.max_tokens,
-                               temperature=level.temperature, seed=1000 + i) for i in range(n)]
+    cancel, progress = threading.Event(), [0] * n
+    pool = ThreadPoolExecutor(n)
+    try:
+        futures = [pool.submit(_attempt, server, msgs, level, 1000 + i, cancel, progress, i) for i in range(n)]
+        while wait(futures, timeout=heartbeat_s).not_done:
+            # Regular events keep the UI alive and let the caller stop us if the user leaves.
+            yield {"type": "status", "transient": True,
+                   "text": f"Max: {n} attempts thinking... {sum(progress)} tokens, {time.monotonic() - t0:.0f}s"}
         results = [f.result() for f in futures]
+    finally:
+        cancel.set()
+        pool.shutdown(wait=True)
     total_tokens = sum(r["timings"].get("predicted_n", 0) for r in results)
     yield {"type": "thinking", "text": "".join(
         f"── Attempt {i + 1} ──\n{r['reasoning']}\n\n→ {r['content']}\n\n" for i, r in enumerate(results))}

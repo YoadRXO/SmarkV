@@ -160,9 +160,10 @@ class LlamaServer:
                 "timings": d.get("timings", {})}
 
     def stream(self, messages: list[dict], *, thinking: bool, max_tokens: int,
-               temperature: float, top_p: float = 0.95) -> Iterator[dict]:
-        """Yields {'type': 'thinking'|'content', 'text'} and finally {'type': 'timings', ...}."""
-        body = self._body(messages, thinking, max_tokens, temperature, top_p, None, stream=True)
+               temperature: float, top_p: float = 0.95, seed: int | None = None) -> Iterator[dict]:
+        """Yields {'type': 'thinking'|'content', 'text'} and finally {'type': 'timings', ...}.
+        Closing the iterator early closes the connection, which makes the engine stop generating."""
+        body = self._body(messages, thinking, max_tokens, temperature, top_p, seed, stream=True)
         with httpx.stream("POST", f"{self.base}/v1/chat/completions", json=body, timeout=None) as r:
             r.raise_for_status()
             for line in r.iter_lines():

@@ -30,7 +30,8 @@ class GovernorError(RuntimeError):
 
 @dataclass
 class Stats:
-    ram_used_gb: float          # SmarkV processes only
+    ram_used_gb: float          # SmarkV processes only: memory they really hold (not reclaimable)
+    ram_cache_gb: float         # model file mapped from disk: the OS can reclaim it any time
     ram_system_free_gb: float
     ram_limit_gb: float
     vram_used_gb: float
@@ -139,17 +140,15 @@ class Governor:
     # --- stats -----------------------------------------------------------------
 
     def stats(self) -> Stats:
-        ram = 0.0
+        ram, cache = process_memory(psutil.Process().pid)
         if self.server and self.server.proc:
-            try:
-                ram = psutil.Process(self.server.proc.pid).memory_info().rss / GB
-            except psutil.Error:
-                pass
-        ram += psutil.Process().memory_info().rss / GB
+            used, mapped = process_memory(self.server.proc.pid)
+            ram, cache = ram + used, cache + mapped
         gpus = hardware.detect_gpus()
         g = max(gpus, key=lambda x: x.vram_total_mb, default=None)
         return Stats(
             ram_used_gb=round(ram, 2),
+            ram_cache_gb=round(cache, 2),
             ram_system_free_gb=round(psutil.virtual_memory().available / GB, 1),
             ram_limit_gb=budget.ram_limit(self.cfg, self.hw),
             vram_used_gb=round(g.vram_used_mb / 1024, 2) if g else 0,
@@ -158,6 +157,22 @@ class Governor:
             loaded=self.model.id if self.model else None,
             idle_seconds=round(time.monotonic() - self.last_used),
         )
+
+
+def process_memory(pid: int) -> tuple[float, float]:
+    """(really used, file cache) in GB. Plain RSS would count the whole memory-mapped model file
+    (~15GB for the brain) as used, though the engine itself holds only a few hundred MB."""
+    try:
+        with open(f"/proc/{pid}/status") as f:
+            kb = {k: int(v.split()[0]) for k, v in (line.split(":", 1) for line in f)
+                  if k in ("RssAnon", "RssFile", "RssShmem")}
+        return (kb.get("RssAnon", 0) + kb.get("RssShmem", 0)) * 1024 / GB, kb.get("RssFile", 0) * 1024 / GB
+    except (OSError, ValueError):
+        pass
+    try:  # not Linux: best effort
+        return psutil.Process(pid).memory_info().rss / GB, 0.0
+    except psutil.Error:
+        return 0.0, 0.0
 
 
 __all__ = ["Governor", "GovernorError", "LEVELS", "Stats"]

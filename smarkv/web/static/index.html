@@ -259,6 +259,7 @@ async function poll() {
   try {
     const s = (await (await fetch("/api/status")).json()).stats;
     $("ram").textContent = `${s.ram_used_gb.toFixed(1)} / ${s.ram_limit_gb}GB`;
+    $("ram").title = `+ ${s.ram_cache_gb.toFixed(1)}GB of model file cached from disk (the system can take it back any time)`;
     $("ramBar").style.width = Math.min(100, s.ram_used_gb / s.ram_limit_gb * 100) + "%";
     $("vram").textContent = s.vram_total_gb ? `${s.vram_used_gb.toFixed(1)} / ${s.vram_total_gb}GB` : "none";
     $("vramBar").style.width = s.vram_total_gb ? (s.vram_used_gb / s.vram_total_gb * 100) + "%" : "0";

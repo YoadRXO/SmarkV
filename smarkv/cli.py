@@ -303,6 +303,8 @@ def ask(
             k = ev["type"]
             if k == "decision":
                 console.print(f"[dim]{LEVELS[ev['level']].icon} {ev['level']} ({', '.join(ev['reasons'])})[/]")
+            elif k == "status" and ev.get("transient"):
+                console.print(f"[dim]{ev['text']}[/]", end="\r")  # progress: overwrite in place
             elif k == "status":
                 console.print(f"[dim]{ev['text']}[/]")
             elif k == "thinking" and show_thinking:

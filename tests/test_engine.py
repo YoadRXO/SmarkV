@@ -170,3 +170,12 @@ def test_builds_are_pinned():
         for a in assets:
             assert len(a.sha256) == 64 and a.size > 0
             assert runtime.LLAMA_CPP_VERSION in a.url
+
+
+def test_process_memory_splits_real_use_from_file_cache():
+    import os
+
+    from smarkv.engine.governor import process_memory
+    used, cache = process_memory(os.getpid())
+    assert 0 < used < 4 and cache >= 0
+    assert process_memory(999_999_999) == (0.0, 0.0)  # gone process: no crash
