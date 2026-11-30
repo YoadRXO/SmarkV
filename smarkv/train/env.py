@@ -50,7 +50,8 @@ TORCH_REQ = ["torch==2.11.0"]
 PY_REQS = ["transformers==5.24.1", "peft==0.22.0", "bitsandbytes==0.50.2", "accelerate==1.16.0",
            "safetensors==0.8.0", "sentencepiece==0.2.3", "huggingface_hub==2.5.0", "numpy==2.5.5",
            "pyyaml==6.0.4", "gguf==0.19.0",
-           "diffusers==0.43.0"]  # image (and video) generation in the media worker
+           "diffusers==0.43.0",  # image and video generation in the media worker
+           "imageio==2.38.2", "imageio-ffmpeg==0.8.2"]  # writing video clips
 
 
 class TrainerError(RuntimeError):

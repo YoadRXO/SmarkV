@@ -41,14 +41,20 @@ class MediaWorker:
                                      start_new_session=True)
         self.task = None
 
-    def call(self, cmd: dict) -> dict:
+    def call(self, cmd: dict, on_progress=None) -> dict:
+        """Send a command and wait for its reply; {"progress": ...} lines before it go to on_progress."""
         with self.lock:
             if not self.running:
                 self._start()
             try:
                 self.proc.stdin.write(json.dumps(cmd, ensure_ascii=False) + "\n")
                 self.proc.stdin.flush()
-                line = self.proc.stdout.readline()
+                while True:
+                    line = self.proc.stdout.readline()
+                    if not line or '"progress"' not in line[:20]:
+                        break
+                    if on_progress:
+                        on_progress(json.loads(line))
             except (BrokenPipeError, OSError) as e:
                 self.stop()
                 raise MediaError(f"The media worker stopped ({e}). See ~/.smarkv/logs/media.log") from None
@@ -71,17 +77,17 @@ class MediaWorker:
             self.task = task
             return r.get("seconds", 0.0)
 
-    def run(self, task: str, model_dir: Path, cmd: dict, device: str | None = None) -> dict:
+    def run(self, task: str, model_dir: Path, cmd: dict, device: str | None = None, on_progress=None) -> dict:
         with self.lock:
             self.load(task, model_dir, device)
             try:
-                return self.call({"op": task, **cmd})
+                return self.call({"op": task, **cmd}, on_progress)
             except MediaError as e:
                 if "isn't loaded" not in str(e):  # it freed itself after running out of memory: reload once
                     raise
                 self.task = None
                 self.load(task, model_dir, device)
-                return self.call({"op": task, **cmd})
+                return self.call({"op": task, **cmd}, on_progress)
 
     def stop(self) -> None:
         with self.lock:

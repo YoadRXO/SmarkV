@@ -108,8 +108,63 @@ def transcribe(cmd: dict) -> dict:
             "audio_seconds": round(len(audio) / rate, 2)}
 
 
-LOADERS = {"image": load_image, "stt": load_stt}
-OPS = {"image": make_image, "stt": transcribe}
+def load_video(model_dir: str):
+    import torch
+    from diffusers import AutoencoderKLWan, UniPCMultistepScheduler, WanPipeline, WanTransformer3DModel
+    from transformers import UMT5EncoderModel
+
+    te_dir = os.path.join(model_dir, "text_encoder")
+    gguf = next(f for f in os.listdir(te_dir) if f.endswith(".gguf"))
+    # The 5.7B-parameter text encoder stays on the CPU (bf16 is ~11GB): it runs once per prompt.
+    te = UMT5EncoderModel.from_pretrained(te_dir, gguf_file=gguf, dtype=torch.bfloat16)
+    vae = AutoencoderKLWan.from_pretrained(os.path.join(model_dir, "vae"), dtype=torch.float32)
+    tr = WanTransformer3DModel.from_pretrained(os.path.join(model_dir, "transformer"), dtype=torch.bfloat16)
+    pipe = WanPipeline.from_pretrained(model_dir, text_encoder=te, transformer=tr, vae=vae, dtype=torch.bfloat16)
+    pipe.scheduler = UniPCMultistepScheduler.from_config(pipe.scheduler.config, flow_shift=3.0)  # 480p setting
+    pipe.enable_model_cpu_offload()  # transformer and VAE take turns on the GPU
+    # ...but never the text encoder: offloading would try to move all ~11GB of it onto the 6GB GPU
+    # ("CUDA driver error: device not ready"). It runs on the CPU, once per prompt.
+    from accelerate.hooks import remove_hook_from_module
+    remove_hook_from_module(pipe.text_encoder, recurse=True)
+    pipe.text_encoder.to("cpu")
+    # Decoding all frames at once ran out of GPU memory (WSL reports it as "device not ready"): use tiles.
+    pipe.vae.enable_tiling()
+    pipe.set_progress_bar_config(disable=True)
+    return pipe
+
+
+VIDEO_NEGATIVE = "blurry, low quality, distorted, deformed, static, still frame, watermark, text, subtitles, worst quality"
+
+
+def make_video(cmd: dict) -> dict:
+    import torch
+    from diffusers.utils import export_to_video
+
+    pipe = STATE["pipe"]
+    seed = int(cmd.get("seed") if cmd.get("seed") is not None else int.from_bytes(os.urandom(4), "little"))
+    t0 = time.monotonic()
+    with torch.no_grad():
+        pe, ne = pipe.encode_prompt(cmd["prompt"], cmd.get("negative") or VIDEO_NEGATIVE,
+                                    do_classifier_free_guidance=True, device=torch.device("cpu"), dtype=torch.bfloat16)
+    encode_s = time.monotonic() - t0
+    steps = int(cmd.get("steps", 20))
+
+    def progress(p, step, timestep, kw):
+        _out.write(json.dumps({"progress": (step + 1) / steps, "step": step + 1, "steps": steps}) + "\n")
+        _out.flush()
+        return kw
+
+    frames = pipe(prompt_embeds=pe.to("cuda"), negative_prompt_embeds=ne.to("cuda"),
+                  height=int(cmd.get("height", 480)), width=int(cmd.get("width", 832)),
+                  num_frames=int(cmd.get("frames", 33)), num_inference_steps=steps, guidance_scale=5.0,
+                  generator=torch.Generator("cpu").manual_seed(seed), callback_on_step_end=progress).frames[0]
+    export_to_video(frames, cmd["out"], fps=int(cmd.get("fps", 16)))
+    return {"file": cmd["out"], "seed": seed, "seconds": round(time.monotonic() - t0, 1),
+            "encode_seconds": round(encode_s, 1), "frames": len(frames)}
+
+
+LOADERS = {"image": load_image, "stt": load_stt, "video": load_video}
+OPS = {"image": make_image, "stt": transcribe, "video": make_video}
 
 
 def main() -> None:

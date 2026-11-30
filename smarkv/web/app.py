@@ -451,6 +451,25 @@ def get_image(name: str):
     return FileResponse(f, media_type="image/png")
 
 
+# --- videos ----------------------------------------------------------------------------
+
+@app.get("/api/videos")
+def list_videos() -> dict:
+    from smarkv.media import video as vid
+    return {"videos": [{**c.__dict__, "url": f"/videos/{c.name}"} for c in vid.gallery()]}
+
+
+@app.get("/videos/{name}")
+def get_video(name: str):
+    from fastapi.responses import FileResponse
+
+    from smarkv.media import video as vid
+    f = vid.videos_dir() / name
+    if not vid.NAME_RE.match(name) or not f.is_file():
+        raise HTTPException(404, "No such video")
+    return FileResponse(f, media_type="video/mp4")
+
+
 # --- voice -----------------------------------------------------------------------------
 
 @app.get("/api/voice")

@@ -571,6 +571,37 @@ def image(
     console.print(f"[green]✓[/] {out or path}  [dim](seed {info['seed']}, {info['seconds']:.1f}s)[/]")
 
 
+@app.command("video")
+def video_cmd(
+    prompt: str = typer.Argument(..., help="What should happen in the clip (English works best)"),
+    seconds: float = typer.Option(2.0, help="Clip length, 1-5 seconds"),
+    steps: int = typer.Option(20, help="More steps = better and slower"),
+    out: Path = typer.Option(None, "--out", "-o", help="Also save a copy here"),
+    seed: int = typer.Option(None),
+) -> None:
+    """Make a short video clip (experimental: a few minutes per clip on a 6GB GPU)."""
+    import shutil as sh
+
+    from smarkv.engine.governor import Governor
+    from smarkv.media import video as vid
+
+    gov = Governor(idle_unload_s=0)
+    try:
+        console.print("[dim]Loading the video model and writing the clip (minutes)...[/]")
+        clip = vid.generate(gov, prompt, seconds=seconds, steps=steps, seed=seed, on_progress=lambda ev: console.print(
+            f"[dim]step {ev['step']}/{ev['steps']}[/]", end="\r"))
+    except vid.VideoError as e:
+        console.print(f"\n[red]{e}[/]")
+        raise typer.Exit(1) from None
+    finally:
+        gov.shutdown()
+    path = vid.videos_dir() / clip.name
+    if out:
+        sh.copyfile(path, out)
+    console.print(f"\n[green]✓[/] {out or path}  [dim]({clip.frames} frames, seed {clip.seed}, "
+                  f"{clip.seconds / 60:.1f} min)[/]")
+
+
 # --- voice ---------------------------------------------------------------------------
 
 voice_app = typer.Typer(help="Speech to text and text to speech (Hebrew and English).", no_args_is_help=True)

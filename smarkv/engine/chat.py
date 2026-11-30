@@ -11,12 +11,14 @@ Events (dicts) yielded to the UI:
   tool      {name, code, output, ok}  (the model ran Python to compute or check something)
   escalate  {to, text}                (the fast model found the question hard: a bigger one takes over)
   image     {name, url, prompt, seed, seconds, width, height}  (a picture was made)
+  video     {name, url, prompt, seed, seconds, frames}          (a clip was made)
   error     {text}
 """
 
 from __future__ import annotations
 
 import json
+import queue
 import re
 import threading
 import time
@@ -28,7 +30,7 @@ from smarkv.engine.governor import Governor, GovernorError
 from smarkv.engine.server import ServerError
 from smarkv.kb import index as kb_index
 from smarkv.kb.store import Hit, KnowledgeBase
-from smarkv.media import images
+from smarkv.media import images, video
 from smarkv.tools.sandbox import TOOL_SPEC, run_python
 
 SYSTEM_PROMPT = (
@@ -94,6 +96,10 @@ def run(gov: Governor, messages: list[dict], level_choice: str = "auto",
     image_prompt = None if personal else images.wants_image(user_text)
     if image_prompt:
         yield from _draw(gov, image_prompt)
+        return
+    video_prompt = None if personal else video.wants_video(user_text)
+    if video_prompt:
+        yield from _film(gov, video_prompt)
         return
     route = router.route(messages)
     if personal:
@@ -187,15 +193,7 @@ def _draw(gov: Governor, prompt: str) -> Iterator[dict]:
     yield {"type": "decision", "level": "normal", "auto": True, "reasons": ["asked for a picture"], "domain": "image"}
     gov.busy += 1
     try:
-        english = prompt
-        if re.search(r"[^\x00-\x7F]", prompt) and re.search(r"[^\W\d_a-zA-Z]", prompt):
-            # The image model only understands English: the brain translates first (the fast model
-            # mistranslated "חתול כתום ישן" - an orange cat sleeping - as "a vintage red cat").
-            yield {"type": "status", "text": "Translating the description for the image model..."}
-            writer, _ = gov.model_for(effort.LEVELS["normal"])
-            r = gov.ensure(writer).chat([{"role": "user", "content": TRANSLATE_PROMPT.format(text=prompt)}],
-                                      thinking=False, max_tokens=150, temperature=0.3)
-            english = r["content"].strip().strip('"') or prompt
+        english = yield from _english(gov, prompt)
         yield {"type": "status", "text": "Drawing (about 10-20 seconds)..."}
         pic = images.generate(gov, english)
         yield {"type": "image", "name": pic.name, "url": f"/images/{pic.name}", "prompt": pic.prompt,
@@ -206,6 +204,57 @@ def _draw(gov: Governor, prompt: str) -> Iterator[dict]:
         yield {"type": "error", "text": str(e)}
     except Exception as e:
         yield {"type": "error", "text": f"Image error: {e}"}
+    finally:
+        gov.busy -= 1
+        gov.touch()
+
+
+def _english(gov: Governor, prompt: str):
+    """Image/video models understand English: translate other languages with the brain first (the fast
+    model mistranslated "חתול כתום ישן" - an orange cat sleeping - as "a vintage red cat")."""
+    if not (re.search(r"[^\x00-\x7F]", prompt) and re.search(r"[^\W\d_a-zA-Z]", prompt)):
+        return prompt
+    yield {"type": "status", "text": "Translating the description..."}
+    writer, _ = gov.model_for(effort.LEVELS["normal"])
+    r = gov.ensure(writer).chat([{"role": "user", "content": TRANSLATE_PROMPT.format(text=prompt)}],
+                                thinking=False, max_tokens=150, temperature=0.3)
+    return r["content"].strip().strip('"') or prompt
+
+
+def _film(gov: Governor, prompt: str) -> Iterator[dict]:
+    yield {"type": "decision", "level": "normal", "auto": True, "reasons": ["asked for a video (experimental)"],
+           "domain": "video"}
+    gov.busy += 1
+    try:
+        english = yield from _english(gov, prompt)
+        yield {"type": "status", "text": "Making a 2-second clip: this takes a few minutes on a laptop GPU..."}
+        events: queue.Queue = queue.Queue()
+        box: dict = {}
+
+        def work():
+            try:
+                box["clip"] = video.generate(gov, english, on_progress=events.put)
+            except Exception as e:  # handed to the generator below
+                box["error"] = e
+            finally:
+                events.put(None)
+        threading.Thread(target=work, name="smarkv-video", daemon=True).start()
+        t0 = time.monotonic()
+        while (ev := events.get()) is not None:
+            yield {"type": "status", "transient": True,
+                   "text": f"Making the video: step {ev['step']}/{ev['steps']} ({time.monotonic() - t0:.0f}s)"}
+        if "error" in box:
+            raise box["error"]
+        c = box["clip"]
+        yield {"type": "video", "name": c.name, "url": f"/videos/{c.name}", "prompt": c.prompt, "seed": c.seed,
+               "seconds": c.seconds, "frames": c.frames}
+        yield {"type": "content", "text": f"Here's your clip ({c.frames} frames at {video.FPS} fps, made in "
+                                          f"{c.seconds / 60:.1f} minutes)."}
+        yield {"type": "stats", "tokens": 0, "seconds": c.seconds, "tokens_per_sec": 0, "prompt_tokens_per_sec": 0}
+    except (video.VideoError, GovernorError, ServerError) as e:
+        yield {"type": "error", "text": str(e)}
+    except Exception as e:
+        yield {"type": "error", "text": f"Video error: {e}"}
     finally:
         gov.busy -= 1
         gov.touch()

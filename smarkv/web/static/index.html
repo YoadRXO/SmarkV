@@ -123,7 +123,7 @@
   details.tool summary { cursor: pointer; color: var(--muted); }
   details.tool pre { margin: 6px 0 0; max-height: 260px; overflow: auto; }
   .badge.dom { color: var(--muted); }
-  img.gen { max-width: min(100%, 512px); border-radius: 12px; display: block; margin: 6px 0; border: 1px solid var(--line); }
+  img.gen, video.gen { max-width: min(100%, 512px); border-radius: 12px; display: block; margin: 6px 0; border: 1px solid var(--line); }
 
   #mic { height: 46px; width: 46px; border-radius: 12px; border: 1px solid var(--line); background: var(--panel2);
          color: var(--text); cursor: pointer; font-size: 18px; }
@@ -386,7 +386,7 @@ async function send() {
         switch (ev.type) {
           case "decision":
             ui.meta.innerHTML = `<span class="badge lv-${ev.level}">${{instant:"⚡ Instant",normal:"🟢 Normal",deep:"🔵 Deep",max:"🔴 Max"}[ev.level]}</span>`
-              + (ev.domain && ev.domain !== "general" ? `<span class="badge dom">${{vision:"👁 vision",math:"🧮 math",code:"💻 code",image:"🎨 image"}[ev.domain] || esc(ev.domain)}</span>` : "")
+              + (ev.domain && ev.domain !== "general" ? `<span class="badge dom">${{vision:"👁 vision",math:"🧮 math",code:"💻 code",image:"🎨 image",video:"🎬 video"}[ev.domain] || esc(ev.domain)}</span>` : "")
               + `<span>${ev.auto ? "auto: " : ""}${esc(ev.reasons.join(", "))}</span>`;
             break;
           case "status": ui.status.textContent = ev.text; break;
@@ -418,6 +418,10 @@ async function send() {
           case "image":
             ui.tools.insertAdjacentHTML("beforeend", `<a href="${ev.url}" target="_blank"><img class="gen" src="${ev.url}"
               alt="${esc(ev.prompt)}" title="${esc(ev.prompt)} · seed ${ev.seed}"></a>`);
+            break;
+          case "video":
+            ui.tools.insertAdjacentHTML("beforeend", `<video class="gen" src="${ev.url}" controls loop autoplay muted
+              title="${esc(ev.prompt)} · seed ${ev.seed}"></video>`);
             break;
           case "tool":
             ui.tools.insertAdjacentHTML("beforeend", `<details class="tool"><summary>🧪 Ran Python ${ev.ok ? "✓" : "✗"}</summary>
