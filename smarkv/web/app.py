@@ -404,5 +404,52 @@ def learn_summary(req: FileJob) -> dict:
     return _learn_call(lambda: learn.summary(gov, kb, study, req.file_id))
 
 
+# --- images ---------------------------------------------------------------------------
+
+class ImageRequest(BaseModel):
+    prompt: str = Field(min_length=1, max_length=2000)
+    negative: str = Field("", max_length=1000)
+    width: int = Field(1024, ge=256, le=2048)
+    height: int = Field(1024, ge=256, le=2048)
+    seed: int | None = Field(None, ge=0, le=2**32 - 1)
+
+
+@app.post("/api/images")
+def make_image(req: ImageRequest) -> dict:
+    from smarkv.media import images as img
+
+    with chat_lock:  # the image model needs the GPU the chat model was using
+        try:
+            pic = img.generate(gov, req.prompt, req.negative, req.width, req.height, seed=req.seed)
+        except img.ImageError as e:
+            raise HTTPException(400, str(e)) from None
+    return {**pic.__dict__, "url": f"/images/{pic.name}"}
+
+
+@app.get("/api/images")
+def list_images() -> dict:
+    from smarkv.media import images as img
+    return {"images": [{**p.__dict__, "url": f"/images/{p.name}"} for p in img.gallery()]}
+
+
+@app.delete("/api/images/{name}")
+def delete_image(name: str) -> dict:
+    from smarkv.media import images as img
+    if not img.delete(name):
+        raise HTTPException(404, "No such image")
+    return {"ok": True}
+
+
+@app.get("/images/{name}")
+def get_image(name: str):
+    from fastapi.responses import FileResponse
+
+    from smarkv.media import images as img
+    f = img.gallery_dir() / name
+    if not img.NAME_RE.match(name) or not f.is_file():  # our own names only: no path tricks
+        raise HTTPException(404, "No such image")
+    return FileResponse(f, media_type="image/png")
+
+
 def _sse(ev: dict) -> str:
     return f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"

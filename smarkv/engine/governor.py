@@ -58,6 +58,8 @@ class Governor:
         self.lock = threading.RLock()
         self.busy = 0
         self.embedder = Embedder(self.binary, self.cfg.models_path, self.hw)  # small, CPU unless indexing
+        from smarkv.media.worker import MediaWorker
+        self.media = MediaWorker()  # image / video / voice models (GPU environment), one heavy thing at a time
         self._stop = threading.Event()
         self._watcher = threading.Thread(target=self._watch, daemon=True)
         self._watcher.start()
@@ -100,6 +102,7 @@ class Governor:
             if self.binary is None:
                 raise GovernorError("The engine is not installed. Run `smarkv engine install`.")
             self.unload()
+            self.media.stop()  # a chat model needs the GPU the media models were using
 
             fit = budget.plan_fit(model, self.hw, self.cfg)
             avail = psutil.virtual_memory().available / GB
@@ -130,6 +133,15 @@ class Governor:
                 self.server.stop()
             self.server, self.model, self.lora = None, None, None
 
+    def media_for(self, task: str):
+        """The media worker, with the GPU freed for it (chat model and GPU embedder unloaded)."""
+        with self.lock:
+            self.last_used = time.monotonic()
+            if self.server:
+                self.unload()
+            self.embedder.release_gpu()
+            return self.media
+
     @contextmanager
     def indexing(self) -> Iterator[bool]:
         """Bulk-embed files. Yields True when the GPU was freed for it (~46x faster than CPU).
@@ -155,20 +167,24 @@ class Governor:
                     if self.server:
                         self.unload()
                     self.embedder.stop()
+                    self.media.stop()
 
     def shutdown(self) -> None:
         self._stop.set()
         self.unload()
         self.embedder.stop()
+        self.media.stop()
 
     # --- stats -----------------------------------------------------------------
 
     def stats(self) -> Stats:
         ram, cache = process_memory(psutil.Process().pid)
-        for srv in (self.server, self.embedder.server):
-            if srv and srv.proc:
-                used, mapped = process_memory(srv.proc.pid)
-                ram, cache = ram + used, cache + mapped
+        pids = [srv.proc.pid for srv in (self.server, self.embedder.server) if srv and srv.proc]
+        if self.media.running:
+            pids.append(self.media.proc.pid)
+        for pid in pids:
+            used, mapped = process_memory(pid)
+            ram, cache = ram + used, cache + mapped
         gpus = hardware.detect_gpus()
         g = max(gpus, key=lambda x: x.vram_total_mb, default=None)
         return Stats(
@@ -179,7 +195,7 @@ class Governor:
             vram_used_gb=round(g.vram_used_mb / 1024, 2) if g else 0,
             vram_total_gb=round(g.vram_total_mb / 1024, 1) if g else 0,
             cpu_percent=psutil.cpu_percent(interval=None),
-            loaded=self.model.id if self.model else None,
+            loaded=self.model.id if self.model else (f"{self.media.task} model" if self.media.task else None),
             idle_seconds=round(time.monotonic() - self.last_used),
         )
 

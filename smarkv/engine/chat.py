@@ -10,12 +10,14 @@ Events (dicts) yielded to the UI:
   sources   {items: [{n, file, text, similarity}]}  (passages from your files given to the model)
   tool      {name, code, output, ok}  (the model ran Python to compute or check something)
   escalate  {to, text}                (the fast model found the question hard: a bigger one takes over)
+  image     {name, url, prompt, seed, seconds, width, height}  (a picture was made)
   error     {text}
 """
 
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 from collections.abc import Iterator
@@ -26,6 +28,7 @@ from smarkv.engine.governor import Governor, GovernorError
 from smarkv.engine.server import ServerError
 from smarkv.kb import index as kb_index
 from smarkv.kb.store import Hit, KnowledgeBase
+from smarkv.media import images
 from smarkv.tools.sandbox import TOOL_SPEC, run_python
 
 SYSTEM_PROMPT = (
@@ -88,6 +91,10 @@ def _stats(timings: dict, wall: float, tokens: int) -> dict:
 def run(gov: Governor, messages: list[dict], level_choice: str = "auto",
         kb: KnowledgeBase | None = None, personal: bool = False) -> Iterator[dict]:
     user_text = next((router.text_of(m["content"]) for m in reversed(messages) if m["role"] == "user"), "")
+    image_prompt = None if personal else images.wants_image(user_text)
+    if image_prompt:
+        yield from _draw(gov, image_prompt)
+        return
     route = router.route(messages)
     if personal:
         # The personal model is the fast model + your adapter: it answers directly, without thinking.
@@ -167,6 +174,38 @@ def run(gov: Governor, messages: list[dict], level_choice: str = "auto",
         yield {"type": "error", "text": str(e)}
     except Exception as e:  # network errors to the local server etc.
         yield {"type": "error", "text": f"Engine error: {e}"}
+    finally:
+        gov.busy -= 1
+        gov.touch()
+
+
+TRANSLATE_PROMPT = ("Rewrite this image request as a short English image description for an image generator: "
+                    "subject, style, setting, lighting. Reply with only the description.\n\n{text}")
+
+
+def _draw(gov: Governor, prompt: str) -> Iterator[dict]:
+    yield {"type": "decision", "level": "normal", "auto": True, "reasons": ["asked for a picture"], "domain": "image"}
+    gov.busy += 1
+    try:
+        english = prompt
+        if re.search(r"[^\x00-\x7F]", prompt) and re.search(r"[^\W\d_a-zA-Z]", prompt):
+            # The image model only understands English: the brain translates first (the fast model
+            # mistranslated "חתול כתום ישן" - an orange cat sleeping - as "a vintage red cat").
+            yield {"type": "status", "text": "Translating the description for the image model..."}
+            writer, _ = gov.model_for(effort.LEVELS["normal"])
+            r = gov.ensure(writer).chat([{"role": "user", "content": TRANSLATE_PROMPT.format(text=prompt)}],
+                                      thinking=False, max_tokens=150, temperature=0.3)
+            english = r["content"].strip().strip('"') or prompt
+        yield {"type": "status", "text": "Drawing (about 10-20 seconds)..."}
+        pic = images.generate(gov, english)
+        yield {"type": "image", "name": pic.name, "url": f"/images/{pic.name}", "prompt": pic.prompt,
+               "seed": pic.seed, "seconds": pic.seconds, "width": pic.width, "height": pic.height}
+        yield {"type": "content", "text": f"Here's your picture ({pic.width}×{pic.height}, {pic.seconds:.0f}s)."}
+        yield {"type": "stats", "tokens": 0, "seconds": pic.seconds, "tokens_per_sec": 0, "prompt_tokens_per_sec": 0}
+    except (images.ImageError, GovernorError, ServerError) as e:
+        yield {"type": "error", "text": str(e)}
+    except Exception as e:
+        yield {"type": "error", "text": f"Image error: {e}"}
     finally:
         gov.busy -= 1
         gov.touch()

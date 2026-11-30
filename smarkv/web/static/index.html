@@ -123,6 +123,7 @@
   details.tool summary { cursor: pointer; color: var(--muted); }
   details.tool pre { margin: 6px 0 0; max-height: 260px; overflow: auto; }
   .badge.dom { color: var(--muted); }
+  img.gen { max-width: min(100%, 512px); border-radius: 12px; display: block; margin: 6px 0; border: 1px solid var(--line); }
 
   /* learn view */
   #learn { position: fixed; inset: 0; background: var(--bg); z-index: 15; display: none; flex-direction: column; }
@@ -377,7 +378,7 @@ async function send() {
         switch (ev.type) {
           case "decision":
             ui.meta.innerHTML = `<span class="badge lv-${ev.level}">${{instant:"⚡ Instant",normal:"🟢 Normal",deep:"🔵 Deep",max:"🔴 Max"}[ev.level]}</span>`
-              + (ev.domain && ev.domain !== "general" ? `<span class="badge dom">${{vision:"👁 vision",math:"🧮 math",code:"💻 code"}[ev.domain] || esc(ev.domain)}</span>` : "")
+              + (ev.domain && ev.domain !== "general" ? `<span class="badge dom">${{vision:"👁 vision",math:"🧮 math",code:"💻 code",image:"🎨 image"}[ev.domain] || esc(ev.domain)}</span>` : "")
               + `<span>${ev.auto ? "auto: " : ""}${esc(ev.reasons.join(", "))}</span>`;
             break;
           case "status": ui.status.textContent = ev.text; break;
@@ -406,6 +407,10 @@ async function send() {
               `<div class="source"><b>[${x.n}] ${esc(x.file)}</b><div dir="auto">${esc(x.text)}</div></div>`).join("");
             break;
           }
+          case "image":
+            ui.tools.insertAdjacentHTML("beforeend", `<a href="${ev.url}" target="_blank"><img class="gen" src="${ev.url}"
+              alt="${esc(ev.prompt)}" title="${esc(ev.prompt)} · seed ${ev.seed}"></a>`);
+            break;
           case "tool":
             ui.tools.insertAdjacentHTML("beforeend", `<details class="tool"><summary>🧪 Ran Python ${ev.ok ? "✓" : "✗"}</summary>
               <pre><code>${esc(ev.code)}</code></pre><pre><code>${esc(ev.output)}</code></pre></details>`);

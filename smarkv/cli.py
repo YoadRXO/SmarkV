@@ -526,6 +526,51 @@ def train_remove(name: str) -> None:
     console.print(f"[green]✓[/] Removed {name}.")
 
 
+# --- images --------------------------------------------------------------------------
+
+@app.command()
+def image(
+    prompt: str = typer.Argument(..., help="What to draw (any language)"),
+    out: Path = typer.Option(None, "--out", "-o", help="Also save a copy here"),
+    width: int = typer.Option(1024, "--width", "-W"),
+    height: int = typer.Option(1024, "--height", "-H"),
+    seed: int = typer.Option(None, help="Same seed + same prompt = same picture"),
+) -> None:
+    """Make an image from a description (saved in ~/.smarkv/images)."""
+    import shutil as sh
+
+    from smarkv.engine import chat as chat_engine
+    from smarkv.engine.governor import Governor
+    from smarkv.media import images as img
+
+    gov = Governor(idle_unload_s=0)
+    try:
+        text = prompt
+        if any(ord(c) > 127 for c in prompt):  # translate through the chat flow
+            pic_ev = None
+            for ev in chat_engine.run(gov, [{"role": "user", "content": f"draw {prompt}"}]):
+                if ev["type"] == "status":
+                    console.print(f"[dim]{ev['text']}[/]")
+                elif ev["type"] == "image":
+                    pic_ev = ev
+                elif ev["type"] == "error":
+                    console.print(f"[red]{ev['text']}[/]")
+                    raise typer.Exit(1)
+            path, info = img.gallery_dir() / pic_ev["name"], pic_ev
+        else:
+            console.print("[dim]Drawing...[/]")
+            pic = img.generate(gov, text, width=width, height=height, seed=seed)
+            path, info = img.gallery_dir() / pic.name, {"seed": pic.seed, "seconds": pic.seconds}
+    except img.ImageError as e:
+        console.print(f"[red]{e}[/]")
+        raise typer.Exit(1) from None
+    finally:
+        gov.shutdown()
+    if out:
+        sh.copyfile(path, out)
+    console.print(f"[green]✓[/] {out or path}  [dim](seed {info['seed']}, {info['seconds']:.1f}s)[/]")
+
+
 # --- learning ------------------------------------------------------------------------
 
 def _learn_ctx():

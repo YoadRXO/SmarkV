@@ -15,8 +15,12 @@ def test_catalog_is_valid():
         assert re.fullmatch(r"[0-9a-f]{64}", m.sha256), m.id
         assert m.size_bytes > 0
         assert m.license
-        assert m.profiles
+        # starter models belong to setup profiles; optional experts (vision, image, ...) are downloaded on demand
+        assert m.profiles or m.role in ("vision", "image", "video", "stt", "tts"), m.id
         assert 0 < m.active_fraction <= 1
+        for f in m.extra_files:
+            assert re.fullmatch(r"[0-9a-f]{64}", f["sha256"]) and f["size_bytes"] > 0, (m.id, f["file"])
+            assert ".." not in f.get("dest", f["file"]) and not f.get("dest", f["file"]).startswith("/")
 
 
 def test_every_profile_has_a_model():

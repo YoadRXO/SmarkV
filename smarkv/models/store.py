@@ -39,7 +39,9 @@ def _all_files(model: ModelEntry) -> list[tuple[str, str, int, str]]:
     out = [(url_for(model), model.file, model.size_bytes, model.sha256)]
     for f in model.extra_files:
         repo, rev = f.get("repo", model.repo), f.get("revision", model.revision if "repo" not in f else "main")
-        out.append((f"https://huggingface.co/{repo}/resolve/{rev}/{f['file']}", f["file"], f["size_bytes"], f["sha256"]))
+        # "dest": where it goes locally when that differs from its path in the repo (diffusers layouts)
+        out.append((f"https://huggingface.co/{repo}/resolve/{rev}/{f['file']}", f.get("dest", f["file"]),
+                    f["size_bytes"], f["sha256"]))
     return out
 
 
@@ -82,7 +84,7 @@ def download(models_dir: Path, model: ModelEntry, progress: Callable[[int], None
     need = 0
     for _, name, size, _ in files:
         dest = target_dir / name
-        part = dest.with_name(name + ".part")
+        part = dest.with_name(dest.name + ".part")
         if not (dest.exists() and dest.stat().st_size == size):
             need += size - (part.stat().st_size if part.exists() else 0)
     free = shutil.disk_usage(target_dir).free
