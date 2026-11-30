@@ -1,0 +1,65 @@
+"""User settings, stored as a small JSON file.
+
+Only values the user changed are written; everything else uses defaults,
+so new defaults in future versions apply automatically.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass, fields
+from pathlib import Path
+
+from smarkv import paths
+
+
+@dataclass
+class Config:
+    # Hard ceiling for SmarkV's RAM use. 0 = automatic (see hardware.default_ram_limit_gb).
+    ram_limit_gb: float = 0
+    # VRAM kept free for the desktop / other apps.
+    vram_reserve_mb: int = 512
+    # Where model files are stored. Empty = <SMARKV_HOME>/models.
+    models_dir: str = ""
+    # CPU threads for AI work. 0 = automatic.
+    cpu_threads: int = 0
+
+    @property
+    def models_path(self) -> Path:
+        return Path(self.models_dir).expanduser() if self.models_dir else paths.default_models_dir()
+
+
+FIELD_TYPES = {f.name: f.type for f in fields(Config)}
+_CASTS = {"float": float, "int": int, "str": str}
+
+
+def load() -> Config:
+    path = paths.config_file()
+    if not path.exists():
+        return Config()
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    known = {k: v for k, v in raw.items() if k in FIELD_TYPES}
+    return Config(**known)
+
+
+def save(cfg: Config) -> Path:
+    path = paths.config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    defaults = asdict(Config())
+    changed = {k: v for k, v in asdict(cfg).items() if v != defaults[k]}
+    path.write_text(json.dumps(changed, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+def set_value(cfg: Config, key: str, value: str) -> Config:
+    if key not in FIELD_TYPES:
+        raise KeyError(f"Unknown setting '{key}'. Known: {', '.join(FIELD_TYPES)}")
+    cast = _CASTS[str(FIELD_TYPES[key])]
+    try:
+        typed = cast(value)
+    except ValueError as e:
+        raise ValueError(f"'{key}' needs a {cast.__name__}, got '{value}'") from e
+    if isinstance(typed, (int, float)) and typed < 0:
+        raise ValueError(f"'{key}' can't be negative")
+    setattr(cfg, key, typed)
+    return cfg

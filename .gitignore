@@ -1,6 +1,6 @@
 # Model weights and user data (never commit)
-models/
-data/
+/models/
+/data/
 *.gguf
 *.safetensors
 *.bin
@@ -20,3 +20,4 @@ dist/
 .DS_Store
 .vscode/
 .idea/
+*.egg-info/

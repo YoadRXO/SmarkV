@@ -1,0 +1,44 @@
+{
+  "_note": "Starter catalog. Models are re-chosen by benchmark in Phase 1; every entry is swappable.",
+  "models": [
+    {
+      "id": "brain-moe",
+      "role": "brain",
+      "title": "Main brain (MoE, 30B total / 3B active, thinking mode)",
+      "repo": "unsloth/Qwen3-30B-A3B-GGUF",
+      "file": "Qwen3-30B-A3B-Q4_K_M.gguf",
+      "size_bytes": 18556686912,
+      "sha256": "9f1a24700a339b09c06009b729b5c809e0b64c213b8af5b711b3dbdfd0c5ba48",
+      "license": "Apache-2.0",
+      "moe": true,
+      "active_fraction": 0.11,
+      "profiles": ["full", "standard"]
+    },
+    {
+      "id": "fast-4b",
+      "role": "instant",
+      "title": "Fast model for Instant level and lighter machines (4B)",
+      "repo": "unsloth/Qwen3-4B-Instruct-2507-GGUF",
+      "file": "Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+      "size_bytes": 2497281120,
+      "sha256": "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597",
+      "license": "Apache-2.0",
+      "moe": false,
+      "active_fraction": 1.0,
+      "profiles": ["full", "standard", "lite"]
+    },
+    {
+      "id": "draft-0.6b",
+      "role": "draft",
+      "title": "Tiny draft model for speculative decoding (same tokenizer as the brain)",
+      "repo": "unsloth/Qwen3-0.6B-GGUF",
+      "file": "Qwen3-0.6B-Q8_0.gguf",
+      "size_bytes": 639447744,
+      "sha256": "e150ed544dfe6016930c026a93913a5e3184181ebfe6ab2223ae01dd0491784c",
+      "license": "Apache-2.0",
+      "moe": false,
+      "active_fraction": 1.0,
+      "profiles": ["full", "standard", "lite", "minimal"]
+    }
+  ]
+}

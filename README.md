@@ -14,7 +14,28 @@ SmarkV is a local AI app (work in progress) that:
 
 📋 See the full plan in [docs/PLAN.md](docs/PLAN.md).
 
-> Status: planning. No usable release yet.
+> Status: **Phase 0 done** (foundation). Chat comes in Phase 1.
+
+## Quick start (Linux / WSL)
+
+```bash
+git clone https://github.com/YoadRXO/SmarkV.git
+cd SmarkV
+./install.sh
+source .venv/bin/activate
+smarkv setup          # checks your computer, downloads the right models (verified)
+```
+
+Other commands:
+
+```bash
+smarkv doctor                   # what can this computer do?
+smarkv models list              # models, installed or not, and if they fit
+smarkv models download <id>     # download + verify one model
+smarkv config set ram_limit_gb 12   # never use more than 12GB of RAM
+```
+
+Everything SmarkV stores (models, data, settings) lives in `~/.smarkv` (change it with `SMARKV_HOME`).
 
 ## License
 

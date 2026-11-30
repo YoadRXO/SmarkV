@@ -164,7 +164,7 @@ Each phase ends with something you can actually use.
 
 | # | Phase | You get |
 |---|---|---|
-| 0 | **Foundation** | Repo structure, installer, hardware detector, model manager (download/store/load/unload models) |
+| 0 ✅ | **Foundation** | Repo structure, installer, hardware detector + profiles, RAM/VRAM fit planner, model manager (download / SHA-256 verify / remove), CLI, tests + CI. Loading models into memory comes with the engine in Phase 1. |
 | 1 | **The Brain + Engine** | Web chat with the MoE main model + speculative decoding, CPU+GPU split, resource governor, effort levels (Instant → Max), auto-benchmark. Measures speed (words/sec). |
 | 2 | **Teach the AI** | Upload files → knowledge base (RAG). Then the "Train" button (QLoRA fine-tuning). |
 | 3 | **Teach me** | Flashcards, quizzes, summaries, spaced repetition, progress dashboard |
