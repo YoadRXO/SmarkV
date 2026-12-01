@@ -188,3 +188,21 @@ def test_args_large_prompt_batch_for_chat_and_embedding_fits_one_text():
     assert "--embedding" in e and e[e.index("--pooling") + 1] == "last"
     assert e[e.index("-ub") + 1] == "2048", "each text must fit one micro-batch"
     assert e[e.index("-dev") + 1] == "none" and "--jinja" not in e
+
+
+def test_short_hebrew_goes_to_the_brain():
+    from smarkv.engine import effort
+    assert effort.detect("אתה יכול לראות את צילומי המסך?").level == "normal"
+    assert effort.detect("תודה").level == "instant", "small talk stays instant"
+    assert effort.detect("What is the capital of France?").level == "instant"
+
+
+def test_model_is_told_what_smarkv_can_do():
+    from smarkv.engine.chat import _abilities_note
+
+    class Gov:
+        def installed(self, role):
+            return object() if role in ("vision", "tts") else None
+    note = _abilities_note(Gov())
+    assert "screenshots" in note and "Add a file or picture" in note and "aloud" in note
+    assert "draw" not in note, "don't promise what isn't installed"

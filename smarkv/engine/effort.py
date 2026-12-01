@@ -48,6 +48,7 @@ _SMALL_TALK = re.compile(
     r"שלום|היי|הי|תודה|תודה רבה|אוקיי|כן|לא|בוקר טוב|ביי|מה נשמע|מה קורה)\W*$",
     re.IGNORECASE,
 )
+_HEBREW = re.compile(r"[\u0590-\u05FF]")
 _MATH = re.compile(r"[=∑∫√π^]|\d+\s*[-+*/]\s*\d+|\\frac|\\sum|\$[^$]+\$")
 _CODE = re.compile(r"```|\bdef |\bclass |\bfunction\b|=>|#include|\bimport |;\s*$", re.MULTILINE)
 
@@ -94,6 +95,8 @@ def detect(text: str, history_len: int = 0) -> Decision:
         reasons.append("long conversation")
 
     if score == 0 and words <= 8:
+        if _HEBREW.search(t):  # the small model's Hebrew is weak (wrong words, broken sentences)
+            return Decision("normal", score, ["Hebrew: the main brain writes it much better"])
         return Decision("instant", score, reasons or ["short, simple"])
     if score <= 2:
         return Decision("normal", score, reasons or ["everyday request"])

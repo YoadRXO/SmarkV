@@ -64,6 +64,32 @@ NO_FILES_PROMPT = (
 )
 
 
+def _abilities_note(gov) -> str:
+    """What SmarkV can do on this computer, so the model never denies a feature the user can use
+    (measured: asked "can you see screenshots?", it said no although the vision expert was installed)."""
+    def has(role: str) -> bool:
+        try:
+            return gov.installed(role) is not None
+        except Exception:
+            return False
+    can = ["read the user's files once they add them under \"My files\" (PDF, Word, web pages, text, notes, code)",
+           "make flashcards, quizzes and summaries of those files on the \"Study\" page"]
+    if has("vision"):
+        can.append("look at pictures and screenshots: the user adds them with \"Add a file or picture\" or pastes "
+                   "them into the question box")
+    if has("image"):
+        can.append("draw pictures when the user writes \"draw ...\"")
+    if has("video"):
+        can.append("make short video clips when the user writes \"make a video of ...\" (takes minutes)")
+    if has("stt"):
+        can.append("listen: the user clicks \"Speak\"")
+    if has("tts"):
+        can.append("read answers aloud (\"Read answers aloud\" or \"Read it to me\")")
+    return ("\n\nWhat SmarkV (you) can do on this computer: " + "; ".join(can) + ". You can't see the user's screen, "
+            "browse the internet, or open files on the computer by yourself: if they ask for that, say in one sentence "
+            "how to do it with the features above. When you write Hebrew, write natural, correct Hebrew.")
+
+
 def _files_note(kb: KnowledgeBase) -> str:
     try:
         names = [f.name for f in kb.files()]
@@ -170,7 +196,7 @@ def run(gov: Governor, messages: list[dict], level_choice: str = "auto",
             title = model.title
         server = yield from _load(gov, model, title, lora)
 
-        msgs = _with_system(messages)
+        msgs = _add_to_system(_with_system(messages), _abilities_note(gov))
         if kb is not None:
             msgs = _add_to_system(msgs, _files_note(kb))
         if hits:
@@ -191,7 +217,7 @@ def run(gov: Governor, messages: list[dict], level_choice: str = "auto",
                 yield {"type": "escalate", "to": "deep", "text": "This needs more thought: the brain takes over."}
                 model, level = gov.model_for(level)
                 server = yield from _load(gov, model, model.title, None)
-                deep_msgs = _with_system(messages)
+                deep_msgs = _add_to_system(_with_system(messages), _abilities_note(gov))
                 if kb is not None:
                     deep_msgs = _add_to_system(deep_msgs, _files_note(kb))
                 if hits:
