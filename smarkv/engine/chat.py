@@ -86,8 +86,9 @@ def _abilities_note(gov) -> str:
     if has("tts"):
         can.append("read answers aloud (\"Read answers aloud\" or \"Read it to me\")")
     return ("\n\nWhat SmarkV (you) can do on this computer: " + "; ".join(can) + ". You can't see the user's screen, "
-            "browse the internet, or open files on the computer by yourself: if they ask for that, say in one sentence "
-            "how to do it with the features above. When you write Hebrew, write natural, correct Hebrew.")
+            "browse the internet, or open files on the computer by yourself. Only when the user asks about one of these "
+            "things, say in one sentence how to do it with the features above; otherwise don't mention them. "
+            "When you write Hebrew, write natural, correct Hebrew.")
 
 
 def _files_note(kb: KnowledgeBase) -> str:

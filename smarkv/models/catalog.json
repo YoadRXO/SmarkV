@@ -2,9 +2,27 @@
   "_note": "Starter catalog. Models are re-chosen by benchmark in Phase 1; every entry is swappable.",
   "models": [
     {
+      "id": "brain-gemma4",
+      "role": "brain",
+      "title": "Main brain: Gemma 4 uncensored (MoE, 26B total / 4B active, strong Hebrew, thinking mode)",
+      "repo": "llmfan46/gemma-4-26B-A4B-it-ultra-uncensored-heretic-GGUF",
+      "revision": "382b5e6e0009dcb51be50c8301aeb1512442c449",
+      "file": "gemma-4-26B-A4B-it-ultra-uncensored-heretic-Q4_K_M.gguf",
+      "size_bytes": 16796015136,
+      "sha256": "acae52237b2abba49223a346ff8154fa15489f103676e6d10107cfa099720e38",
+      "license": "Apache-2.0",
+      "moe": true,
+      "layers": 30,
+      "active_fraction": 0.15,
+      "profiles": [
+        "full",
+        "standard"
+      ]
+    },
+    {
       "id": "brain-moe",
       "role": "brain",
-      "title": "Main brain (MoE, 30B total / 3B active, thinking mode)",
+      "title": "Previous main brain (Qwen3, weaker Hebrew) (MoE, 30B total / 3B active, thinking mode)",
       "repo": "unsloth/Qwen3-30B-A3B-GGUF",
       "file": "Qwen3-30B-A3B-Q4_K_M.gguf",
       "size_bytes": 18556686912,
@@ -13,7 +31,7 @@
       "moe": true,
       "layers": 48,
       "active_fraction": 0.11,
-      "profiles": ["full", "standard"]
+      "profiles": []
     },
     {
       "id": "fast-4b",
@@ -26,7 +44,11 @@
       "license": "Apache-2.0",
       "moe": false,
       "active_fraction": 1.0,
-      "profiles": ["full", "standard", "lite"]
+      "profiles": [
+        "full",
+        "standard",
+        "lite"
+      ]
     },
     {
       "id": "draft-0.6b",
@@ -39,7 +61,12 @@
       "license": "Apache-2.0",
       "moe": false,
       "active_fraction": 1.0,
-      "profiles": ["full", "standard", "lite", "minimal"]
+      "profiles": [
+        "full",
+        "standard",
+        "lite",
+        "minimal"
+      ]
     },
     {
       "id": "embed-0.6b",
@@ -50,7 +77,12 @@
       "size_bytes": 639150592,
       "sha256": "06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439",
       "license": "Apache-2.0",
-      "profiles": ["full", "standard", "lite", "minimal"]
+      "profiles": [
+        "full",
+        "standard",
+        "lite",
+        "minimal"
+      ]
     },
     {
       "id": "vision-4b",

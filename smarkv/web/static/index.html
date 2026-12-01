@@ -1076,7 +1076,7 @@ addEventListener("drop", e => {
 });
 
 // ---------- this computer (status) ----------
-const MODEL_NAME = { "brain-moe": "the main brain", "fast-4b": "the fast model", "vision-4b": "the picture reader" };
+const MODEL_NAME = { "brain-gemma4": "the main brain (Gemma 4)", "brain-moe": "the previous brain (Qwen3)", "fast-4b": "the fast model", "vision-4b": "the picture reader" };
 async function poll() {
   try {
     const s = (await (await fetch("/api/status")).json()).stats;
