@@ -44,3 +44,17 @@ def test_spelling_is_checked_against_real_text(monkeypatch):
     assert teach.unknown_words("בירת צרפת היא פאריז.") == ["פאריז"]
     assert teach.unknown_words("ובירת צרפת היא פריז.") == [], "prefix letters (ו+...) are fine"
     assert teach.unknown_words("השם הוא קופרמן.", "מה שמו של קופרמן?") == [], "words from the question are fine"
+
+
+def test_math_mode_asks_in_batches_and_marks_items_for_python():
+    class S:
+        calls = 0
+
+        def chat(self, msgs, **kw):
+            S.calls += 1
+            return {"content": '["כמה זה %d ועוד 1?", "כמה זה 2 ועוד 2?"]' % S.calls}
+    items = teach.topic_items(S(), 30, seed=1, math=True)
+    assert S.calls == 3 * len(teach.MATH_TOPICS), "30 per topic = 3 lists of up to 12"
+    assert all(i.math and i.source == "math" and i.id.startswith("math-") for i in items)
+    assert len({i.question for i in items}) == len(items), "no repeats"
+    assert teach._thinks(items[0])

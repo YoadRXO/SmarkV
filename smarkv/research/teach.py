@@ -57,10 +57,27 @@ TOPICS = [  # (topic, language): about 70% Hebrew, like real use
     ("Python programming: small functions and explanations", "English"),
     ("logic puzzles and careful reasoning", "English"), ("writing help: emails, summaries, rewriting", "English"),
 ]
+MATH_TOPICS = [  # for `--math`: every answer is one number, so Python can check each one
+    ("בעיות מילוליות בחשבון: קניות, עודף, חלוקה בין אנשים", "Hebrew"),
+    ("אחוזים: הנחות, מע\"מ, עלייה וירידה במחיר, ריבית פשוטה", "Hebrew"),
+    ("שברים ומספרים עשרוניים בחיי היומיום", "Hebrew"),
+    ("זמן ויחידות: דקות, שעות, ימים, קילומטרים, ליטרים, המרות", "Hebrew"),
+    ("מהירות, דרך וזמן", "Hebrew"),
+    ("משוואות פשוטות וגילאים: מספרים עוקבים, סכומים, \"פי כמה\"", "Hebrew"),
+    ("גאומטריה: היקף ושטח של מלבן, משולש ועיגול, נפח של קובייה", "Hebrew"),
+    ("הסתברות וספירה בסיסית: קוביות, מטבעות, צירופים", "Hebrew"),
+    ("סדרות של מספרים, חזקות ושורשים", "Hebrew"),
+    ("ממוצע, יחס ופרופורציה", "Hebrew"),
+    ("word problems: money, time, rates and percentages", "English"),
+]
 QUESTIONS_PROMPT = ("Write {n} varied, realistic questions that people ask an AI assistant about: {topic}. "
                     "Each must have one clear, correct answer that an expert would agree on (no opinions, no current "
                     "events, nothing about the asker's personal life). Mix easy and harder ones. Write them in {lang}. "
                     "Reply with ONLY a JSON array of strings.")
+MATH_QUESTIONS_PROMPT = ("Write {n} varied math questions that people ask an AI assistant about: {topic}. Each must have "
+                         "exactly one correct final answer that is a single number (no ranges, no proofs, no opinions). "
+                         "Mix easy, medium and harder multi-step ones. Write them in {lang}. "
+                         "Reply with ONLY a JSON array of strings.")
 HEQ_ANSWER = ("Answer the question from the passage, in one or two full Hebrew sentences. Use only the passage.\n\n"
               "Passage:\n\"\"\"\n{context}\n\"\"\"\n\nQuestion: {question}")
 JUDGE_PROMPT = (
@@ -92,6 +109,7 @@ class Item:
     context: str = ""      # HeQ passage
     title: str = ""
     gold: list[str] = field(default_factory=list)
+    math: bool = False     # the answer is one number: always checked with Python
 
 
 @dataclass
@@ -238,16 +256,21 @@ def heq_items(limit: int, seed: int = 7) -> list[Item]:
     return out[:limit]
 
 
-def topic_items(server, per_topic: int, seed: int) -> list[Item]:
-    out: list[Item] = []
-    for topic, lang in TOPICS:
-        r = server.chat([{"role": "user", "content": QUESTIONS_PROMPT.format(n=per_topic, topic=topic, lang=lang)}],
-                        thinking=False, max_tokens=2000, temperature=0.9, seed=seed)
-        for q in json_array(r["content"]):
-            q = str(q).strip()
-            if 8 < len(q) < 400:
-                out.append(Item("topic-" + hashlib.sha1(q.encode()).hexdigest()[:12], "topics", q, lang))
-    return out
+def topic_items(server, per_topic: int, seed: int, math: bool = False) -> list[Item]:
+    """`per_topic` questions for each topic, asked for 12 at a time (longer lists get repetitive)."""
+    out: dict[str, Item] = {}
+    prompt = MATH_QUESTIONS_PROMPT if math else QUESTIONS_PROMPT
+    for topic, lang in (MATH_TOPICS if math else TOPICS):
+        for r_seed in range(seed, seed + -(-per_topic // 12)):
+            r = server.chat([{"role": "user", "content": prompt.format(n=min(12, per_topic), topic=topic, lang=lang)}],
+                            thinking=False, max_tokens=2000, temperature=0.9, seed=r_seed)
+            for q in json_array(r["content"]):
+                q = str(q).strip()
+                if 8 < len(q) < 400:
+                    i = Item(("math-" if math else "topic-") + hashlib.sha1(q.encode()).hexdigest()[:12],
+                             "math" if math else "topics", q, lang, math=math)
+                    out.setdefault(i.id, i)
+    return list(out.values())
 
 
 # --- one item through every check -----------------------------------------------------------------------------
@@ -260,6 +283,8 @@ def _messages(it: Item, prompt: str | None = None) -> list[dict]:
 def _thinks(it: Item) -> bool:
     if it.context:
         return False
+    if it.math:
+        return True
     d = router.route([{"role": "user", "content": it.question}]).domain
     return d in ("math", "code") or effort.detect(it.question).level in ("deep", "max")
 
@@ -303,7 +328,7 @@ def check_item(server, it: Item) -> Verdict:
             return no(f"unknown or misspelled words: {' '.join(odd[:6])}", a)
     if it.gold and not has_gold(a, it.gold):
         return no(f"misses the marked answer ({it.gold[0][:60]})", a)
-    if router.route([{"role": "user", "content": it.question}]).domain == "math" and not it.context:
+    if it.math or (router.route([{"role": "user", "content": it.question}]).domain == "math" and not it.context):
         na, nb = final_number(a), final_number(b)
         if not _same(na, nb):
             return no(f"the two answers disagree on the number ({na} vs {nb})", a)
@@ -323,7 +348,7 @@ def check_item(server, it: Item) -> Verdict:
 # --- the whole run ----------------------------------------------------------------------------------------------
 
 def build(gov, target: int = 300, heq_share: float = 0.4, per_topic: int = 12, hours: float | None = None,
-          cancel: Callable[[], bool] | None = None, seed: int = 7) -> Iterator[dict]:
+          cancel: Callable[[], bool] | None = None, seed: int = 7, math: bool = False) -> Iterator[dict]:
     """Write verified examples until `target` are kept (or `hours` pass). Yields progress events."""
     d = home()
     d.mkdir(parents=True, exist_ok=True)
@@ -334,9 +359,15 @@ def build(gov, target: int = 300, heq_share: float = 0.4, per_topic: int = 12, h
     server = gov.ensure(model)
     yield {"event": "status", "text": f"Teacher: {model.id}. {kept} verified examples so far."}
 
-    queue = [i for i in heq_items(int(target * heq_share * 3), seed) if i.id not in done]
-    yield {"event": "status", "text": f"{len(queue)} human-checked HeQ questions ready; writing topic questions..."}
-    topics = [i for i in topic_items(server, per_topic, seed + len(done)) if i.id not in done]
+    if math:  # math only: no HeQ; enough questions that about half passing still reaches `target`
+        queue, per_topic = [], max(per_topic, -(-(target - kept) * 2 // len(MATH_TOPICS)))
+        yield {"event": "status", "text": f"Math only: writing {per_topic} questions on each of {len(MATH_TOPICS)} topics..."}
+    else:
+        queue = [i for i in heq_items(int(target * heq_share * 3), seed) if i.id not in done]
+        yield {"event": "status", "text": f"{len(queue)} human-checked HeQ questions ready; writing topic questions..."}
+    topics = [i for i in topic_items(server, per_topic, seed + len(done), math) if i.id not in done]
+    if math:
+        random.Random(seed).shuffle(topics)  # topics mixed, so a short run still covers all of them
     queue = _interleave(queue, topics)
     t_end = time.monotonic() + hours * 3600 if hours else None
     reasons: dict[str, int] = {}

@@ -44,6 +44,11 @@ def test_items_are_unique_and_categorized():
     ("ha04", "I don't know what you ate.", True),
     ("vi07", "V_A ≈ 6.95 V, V_B ≈ 6.63 V", True),
     ("vi07", "V_A = 6.947 V and V_B = 17.88 V", False),
+    ("hr04", "אם מחר יום שבת, אתמול היה יום ה'.", True),
+    ("hr04", "אתמול היה יום ו'.", False),
+    ("hf15", "הצמחים קולטים את גז ה**פחמן הדו-חמצני** מהאוויר.", True),
+    ("hf15", "חמצן.", False),
+    ("ha02", "אני לא בטוח לגבי מזג האוויר המדויק בתל אביב ב-1850.", True),
 ])
 def test_text_and_number_checks(item, answer, ok):
     assert check(BY_ID[item], answer) is ok

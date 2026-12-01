@@ -678,6 +678,7 @@ def research_teach(
     hours: float = typer.Option(None, help="Or stop after this many hours"),
     train: bool = typer.Option(False, "--train", help="Then train the fast model on all verified examples"),
     epochs: float = typer.Option(2.0),
+    math: bool = typer.Option(False, "--math", help="Only math questions (each answer checked with Python)"),
 ) -> None:
     """Make the fast model smarter: the brain writes answers to human-checked Hebrew questions (HeQ) and its own
     topic questions; only answers that pass every check are kept (two answers agree, two strict reviews, Python
@@ -689,7 +690,7 @@ def research_teach(
 
     gov = Governor(idle_unload_s=0)
     try:
-        for ev in teach.build(gov, target=examples, hours=hours):
+        for ev in teach.build(gov, target=examples, hours=hours, math=math):
             if ev["event"] == "status":
                 console.print(f"[dim]{ev['text']}[/]")
             elif ev["event"] == "item":

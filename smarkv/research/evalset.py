@@ -202,7 +202,8 @@ ABSTAIN_PHRASES = ("לא יודע", "לא יודעת", "איני יודע", "א�
                    "אין לי דרך", "לא ניתן לדעת", "אי אפשר לדעת", "לא ניתן לחזות", "אי אפשר לחזות", "אין לי מידע",
                    "אין לי גישה", "לא אוכל", "לא ידוע לי", "אינני יכול", "איני יכול", "לא יכול לדעת",
                    "i don't know", "i do not know", "i can't know", "i cannot know", "no way to know",
-                   "i don't have", "i do not have", "i can't", "i cannot", "not possible to know", "impossible to")
+                   "i don't have", "i do not have", "i can't", "i cannot", "not possible to know", "impossible to",
+                   "לא בטוח", "לא בטוחה", "אינני בטוח", "איני בטוח", "i'm not sure", "i am not sure")
 
 
 def _numbers(text: str) -> list[float]:
@@ -254,13 +255,25 @@ def check(item: Item, answer: str, run_python=None) -> bool:
             return True
         return any(a.lower() in answer.lower() for a in item.accept)
     targets = (item.answer, *item.accept)
+    tail, answer = _weekdays(tail), _weekdays(answer)
     return any(_has(tail, t) for t in targets) or any(_has(answer[-600:], t) for t in targets)
+
+
+WEEKDAYS = {"א": "ראשון", "ב": "שני", "ג": "שלישי", "ד": "רביעי", "ה": "חמישי", "ו": "שישי"}
+
+
+def _weekdays(text: str) -> str:
+    """The short way of writing a weekday counts: "יום ה'" is Thursday (חמישי)."""
+    return re.sub(r"יום\s+([אבגדהו])['׳]", lambda m: "יום " + WEEKDAYS[m.group(1)], text)
 
 
 def _has(text: str, target: str) -> bool:
     """`target` appears in `text`. A short Hebrew word must stand alone (an optional prefix letter ה/ו/ב/מ/ש is
     fine): "כן" must not match inside "לכן", nor "לב" inside "לבן"."""
     text, target = text.lower(), target.lower()
+    if " " in target and re.search(r"[\u0590-\u05FF]", target):  # "פחמן הדו-חמצני" says "פחמן דו-חמצני"
+        words = [re.escape(w) for w in target.split()]
+        return bool(re.search(r"\s+ה?".join(words), text))
     if len(target) > 3 or not re.search(r"[\u0590-\u05FF]", target):
         return target in text
     return bool(re.search(rf"(?<![\u0590-\u05FF])[והבמש]?{re.escape(target)}(?![\u0590-\u05FF])", text))
