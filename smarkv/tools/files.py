@@ -1,0 +1,262 @@
+"""Files on the user's own computer, as tools the brain can call: find a file by name, then open it.
+
+Read-only, and only inside the user's own folders (their Windows user folder seen from WSL, and the Linux home).
+Documents come back as text; a picture comes back as an image the brain looks at (it has a vision encoder).
+Nothing leaves the computer.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import threading
+import time
+from pathlib import Path
+
+from smarkv import paths
+from smarkv.kb import extract
+from smarkv.tools import screens
+
+IMAGES = screens.IMAGE_TYPES
+SKIP_DIRS = {"AppData", "node_modules", ".git", "__pycache__", ".cache", "site-packages", "$Recycle.Bin", ".venv",
+             "venv", "Application Data", "Local Settings", ".smarkv", ".cargo", ".npm", ".rustup", "snap"}
+MAX_TEXT = 15000      # characters of a document given to the model at once
+SEARCH_SECONDS = 10.0  # a search never blocks the answer for long
+MAX_DEPTH = 6
+
+FIND_SPEC = {"type": "function", "function": {
+    "name": "find_files",
+    "description": "Find files on the user's computer (Desktop, Documents, Downloads, Pictures, OneDrive...) by "
+                   "words in the file name, newest first. Use it whenever the user mentions a file, document, "
+                   "picture or screenshot of theirs. Leave `name` empty to list the newest files of a kind.",
+    "parameters": {"type": "object", "properties": {
+        "name": {"type": "string", "description": "words that appear in the file name, any language; may be empty"},
+        "kind": {"type": "string", "enum": ["any", "document", "image"], "description": "what kind of file"},
+        "folder": {"type": "string", "description": "optional: a word in the folder path, e.g. Downloads, "
+                                                    "Screenshots, Desktop"}},
+        "required": []}}}
+OPEN_SPEC = {"type": "function", "function": {
+    "name": "open_file",
+    "description": "Open a file found with find_files and read it: documents (PDF, Word, text, code...) come back as "
+                   "text, pictures are shown to you so you can see them.",
+    "parameters": {"type": "object", "properties": {
+        "path": {"type": "string", "description": "the full path exactly as find_files returned it"}},
+        "required": ["path"]}}}
+SPECS = [FIND_SPEC, OPEN_SPEC]
+HINT = ("You can reach the user's own files with find_files and open_file. When they mention a file, document, "
+        "picture or screenshot of theirs (\"my CV\", \"the PDF in Downloads\", \"my last screenshot\"), find it and "
+        "open it yourself instead of asking them to upload it. Say which file you opened.")
+
+
+def roots() -> list[Path]:
+    out = list(screens.user_homes())
+    home = Path.home()
+    if home not in out:
+        out.append(home)
+    return out
+
+
+def _allowed(p: Path) -> bool:
+    try:
+        rp = p.resolve()
+    except OSError:
+        return False
+    return any(rp == r.resolve() or r.resolve() in rp.parents for r in roots())
+
+
+def _kind_ok(p: Path, kind: str) -> bool:
+    if kind == "image":
+        return p.suffix.lower() in IMAGES
+    if kind == "document":
+        return extract.supported(p)
+    return p.suffix.lower() in IMAGES or extract.supported(p)
+
+
+PRIORITY = ["Desktop", "Downloads", "Pictures", "OneDrive*", "Documents", "Videos", "Music"]
+
+
+def _starts(root: Path, fold: str) -> list[Path]:
+    """Where to look, most likely first: big folders (Documents can hold tens of thousands of files) come after
+    the usual places, so a file in Downloads is found before the time runs out. The rest of the home folder last."""
+    dirs: list[Path] = []
+    for pat in PRIORITY:
+        try:
+            dirs += [d for d in sorted(root.glob(pat)) if d.is_dir()]
+        except OSError:
+            continue
+    if fold:  # a folder the user named: look there first
+        dirs.sort(key=lambda d: fold not in d.name.lower())
+    return dirs + [root]
+
+
+def _walk(start: Path, root: Path, done: set[Path], deadline: float | None):
+    """(path, mtime) of the files under `start`, skipping app data and hidden folders."""
+    base_depth = len(start.parts)
+    for dirpath, dirnames, filenames in os.walk(start, onerror=lambda e: None):
+        if deadline is not None and time.monotonic() > deadline:
+            return
+        here = Path(dirpath)
+        depth = len(here.parts) - base_depth
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS and not d.startswith(".")
+                       and depth < MAX_DEPTH and not (start == root and (here / d).resolve() in done)]
+        for f in filenames:
+            p = here / f
+            if p.suffix.lower() in IMAGES or extract.supported(p):
+                try:
+                    yield p, p.stat().st_mtime
+                except OSError:
+                    continue
+
+
+class _Index:
+    """Every document and picture in the user's folders, listed in the background (Documents alone can hold
+    tens of thousands of files: walking it on each question took over 20 s). Searches read this list."""
+
+    def __init__(self):
+        self.entries: dict[Path, float] = {}
+        self.built = 0.0
+        self.lock = threading.Lock()
+        self.thread: threading.Thread | None = None
+        self.loaded = False
+
+    def path(self) -> Path:
+        return paths.home() / "data" / "file-index.json"
+
+    def load(self) -> None:
+        """The list from the last run, so a restart doesn't wait minutes for a new one."""
+        self.loaded = True
+        try:
+            d = json.loads(self.path().read_text(encoding="utf-8"))
+            self.entries = {Path(p): m for p, m in d["entries"]}
+            self.built = d["built"]
+        except (OSError, ValueError, KeyError):
+            pass
+
+    def ensure(self) -> None:
+        if not self.loaded:
+            self.load()
+        if not self.fresh():
+            self.refresh()
+
+    def refresh(self, wait: bool = False) -> None:
+        with self.lock:
+            if self.thread and self.thread.is_alive():
+                running = self.thread
+            else:
+                running = self.thread = threading.Thread(target=self._build, name="smarkv-file-index", daemon=True)
+                running.start()
+        if wait:
+            running.join()
+
+    def _build(self) -> None:
+        entries: dict[Path, float] = {}
+        for root in roots():
+            starts = _starts(root, "")
+            done = {d.resolve() for d in starts[:-1]}
+            for start in starts:
+                for p, m in _walk(start, root, done, None):
+                    entries[p] = m
+                    if len(entries) >= MAX_INDEX:
+                        break
+        self.entries, self.built = entries, time.time()
+        try:
+            self.path().parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path().with_suffix(".tmp")
+            tmp.write_text(json.dumps({"built": self.built, "entries": [[str(p), m] for p, m in entries.items()]},
+                                      ensure_ascii=False), encoding="utf-8")
+            tmp.replace(self.path())
+        except OSError:
+            pass
+
+    def fresh(self) -> bool:
+        return bool(self.built) and time.time() - self.built < INDEX_MAX_AGE
+
+
+INDEX = _Index()
+MAX_INDEX = 300_000
+INDEX_MAX_AGE = 60 * 60  # rebuilding reads every folder (minutes on a Windows drive): at most hourly
+
+
+def _score(name: str, words: list[str]) -> int:
+    tokens = re.split(r"[^\w]+", name)
+    return sum(2 if w in tokens else 1 if any(t.startswith(w) for t in tokens) else 0 for w in words)
+
+
+def find(name: str = "", kind: str = "any", folder: str = "", limit: int = 12) -> list[dict]:
+    words = [w for w in name.lower().replace("_", " ").replace("-", " ").split() if w]
+    fold = folder.lower().strip()
+    found: dict[Path, float] = {}
+    # 1. the places new files land (fast): a screenshot taken a moment ago is found
+    deadline = time.monotonic() + SEARCH_SECONDS
+    for root in roots():
+        quick = [d for d in _starts(root, fold)[:-1] if d.name.split()[0] in ("Desktop", "Downloads", "Pictures")
+                 or (fold and fold in d.name.lower())]
+        for start in quick:
+            for p, m in _walk(start, start, set(), deadline):
+                found[p] = m
+    # 2. everything else, from the index (rebuilt in the background when old; a live search only before the first)
+    INDEX.ensure()
+    if INDEX.entries:
+        found = {**INDEX.entries, **found}
+    else:
+        for root in roots():
+            starts = _starts(root, fold)
+            done = {d.resolve() for d in starts[:-1]}
+            for start in starts:
+                for p, m in _walk(start, root, done, deadline):
+                    found[p] = m
+    hits = []
+    for p, m in found.items():
+        low = p.name.lower().replace("_", " ").replace("-", " ")
+        if words and not all(w in low for w in words):
+            continue
+        if fold and fold not in str(p.parent).lower():
+            continue
+        if not _kind_ok(p, kind):
+            continue
+        hits.append((_score(low, words), m, p))
+    hits.sort(key=lambda x: (-x[0], -x[1]))  # whole-word matches first ("lease" before "release"), then newest
+    out = []
+    for _, m, p in hits[:limit]:
+        try:
+            size = max(1, p.stat().st_size // 1024)
+        except OSError:
+            continue  # deleted since it was listed
+        out.append({"path": str(p), "name": p.name, "size_kb": size,
+                    "modified": time.strftime("%Y-%m-%d %H:%M", time.localtime(m))})
+    return out
+
+
+def open_path(path: str) -> dict:
+    """{"kind": "text", "text"} or {"kind": "image", "url", "name"} or {"kind": "error", "text"}."""
+    p = Path(path)
+    if not p.is_absolute() or not _allowed(p):
+        return {"kind": "error", "text": "That path isn't in the user's own folders. Use a path from find_files."}
+    if not p.is_file():
+        return {"kind": "error", "text": f"No such file: {path}. Search again with find_files."}
+    if p.suffix.lower() in IMAGES:
+        try:
+            return {"kind": "image", "url": screens.data_url(p), "name": p.name}
+        except (OSError, ValueError) as e:
+            return {"kind": "error", "text": f"Couldn't open the picture: {e}"}
+    try:
+        text = extract.extract(p)
+    except extract.ExtractError as e:
+        return {"kind": "error", "text": str(e)}
+    more = f"\n\n[... the file continues: {len(text) - MAX_TEXT} more characters not shown]" if len(text) > MAX_TEXT else ""
+    return {"kind": "text", "text": f"File: {p.name}\n\n{text[:MAX_TEXT]}{more}", "name": p.name}
+
+
+def mentions_files(text: str) -> bool:
+    """The question refers to a file of the user's: give the brain the file tools (and no tiny model)."""
+    return bool(_MENTIONS.search(text))
+
+
+_MENTIONS = re.compile(
+    r"\b(files?|documents?|docs?|pdf|docx|word file|spreadsheet|folder|desktop|downloads?|pictures?|photos?|images?|"
+    r"screen\s?shots?|my (cv|resume|notes|homework|essay|report))\b"
+    r"|קובץ|קבצים|מסמך|מסמכים|תיקי?ה|תיקייה|שולחן העבודה|הורדות|תמונה|תמונות|צילום|צילומי|סקרינשוט|פי די אף|קורות חיים|"
+    r"הסיכום שלי|המחברת|העבודה שלי|\.pdf|\.docx|\.png|\.jpg",
+    re.IGNORECASE,
+)

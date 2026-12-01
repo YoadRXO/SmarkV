@@ -580,6 +580,13 @@ function inline(s) {
           .replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>")
           .replace(/\[(\d{1,2})\]/g, '<span class="cite">$1</span>');
 }
+// In a Hebrew line, wrap each run of English (with its quotes) in <bdi>, so the browser keeps it in one piece
+// instead of breaking "Add a file or picture" across the right-to-left text. Only text between tags is touched.
+function bidi(html) {
+  if (!/[\u0590-\u05FF]/.test(html)) return html;
+  return html.split(/(<[^>]+>)/).map(part => part.startsWith("<") ? part :
+    part.replace(/(&quot;)?([A-Za-z][A-Za-z0-9 .,:'’\/-]*[A-Za-z0-9])(&quot;)?/g, "<bdi>$1$2$3</bdi>")).join("");
+}
 function md(src) {
   const parts = esc(src).split(/```/);
   let html = "";
@@ -596,9 +603,9 @@ function md(src) {
       for (const line of block.split("\n")) {
         let m;
         if ((m = line.match(/^(#{1,4})\s+(.*)/))) { close(); const n = Math.min(m[1].length + 2, 6); html += `<h${n} dir="auto">${inline(m[2])}</h${n}>`; }
-        else if ((m = line.match(/^\s*[-*]\s+(.*)/))) { if (list !== "ul") { close(); html += "<ul dir='auto'>"; list = "ul"; } html += `<li>${inline(m[1])}</li>`; }
-        else if ((m = line.match(/^\s*\d+[.)]\s+(.*)/))) { if (list !== "ol") { close(); html += "<ol dir='auto'>"; list = "ol"; } html += `<li>${inline(m[1])}</li>`; }
-        else if (line.trim()) { close(); html += `<p dir="auto">${inline(line)}</p>`; }
+        else if ((m = line.match(/^\s*[-*]\s+(.*)/))) { if (list !== "ul") { close(); html += "<ul dir='auto'>"; list = "ul"; } html += `<li>${bidi(inline(m[1]))}</li>`; }
+        else if ((m = line.match(/^\s*\d+[.)]\s+(.*)/))) { if (list !== "ol") { close(); html += "<ol dir='auto'>"; list = "ol"; } html += `<li>${bidi(inline(m[1]))}</li>`; }
+        else if (line.trim()) { close(); html += `<p dir="auto">${bidi(inline(line))}</p>`; }
       }
       close();
     }
@@ -717,6 +724,16 @@ async function send(textOverride) {
             ui.meta.innerHTML = `<span>${esc(LEVEL_NAME[ev.level] || ev.level)}${ev.auto ? " · chosen automatically" : ""}</span>`
               + (ev.domain && DOMAIN[ev.domain] ? `<span>· ${DOMAIN[ev.domain]}</span>` : "");
             break;
+          case "screenshot": {
+            // SmarkV opened the user's newest screenshot: show which one, and keep it for follow-up questions.
+            const bubble = [...document.querySelectorAll(".q-user")].pop();
+            if (bubble) { const im = document.createElement("img"); im.src = ev.url; im.alt = ev.name; bubble.appendChild(im); }
+            const lastQ = history[history.length - 1];
+            if (lastQ && lastQ.role === "user" && typeof lastQ.content === "string")
+              lastQ.content = [{ type: "text", text: lastQ.content }, { type: "image_url", image_url: { url: ev.url } }];
+            ui.meta.insertAdjacentHTML("beforeend", `<span>· looked at your latest screenshot (${esc(ev.ago)})</span>`);
+            break;
+          }
           case "status": ui.status.textContent = ev.text; break;
           case "model": ui.status.textContent = "Writing…"; break;
           case "thinking":
@@ -744,8 +761,16 @@ async function send(textOverride) {
             ui.tools.insertAdjacentHTML("beforeend", `<video class="gen" src="${ev.url}" controls loop autoplay muted title="${esc(ev.prompt)}"></video>`);
             break;
           case "tool":
-            ui.tools.insertAdjacentHTML("beforeend", `<details class="fold"><summary>${ev.ok ? "Checked by running Python ✓" : "Ran Python: it failed, trying again"}</summary>
-              <pre><code>${esc(ev.code)}</code></pre><pre><code>${esc(ev.output)}</code></pre></details>`);
+            if (ev.name === "run_python")
+              ui.tools.insertAdjacentHTML("beforeend", `<details class="fold"><summary>${ev.ok ? "Checked by running Python ✓" : "Ran Python: it failed, trying again"}</summary>
+                <pre><code>${esc(ev.code)}</code></pre><pre><code>${esc(ev.output)}</code></pre></details>`);
+            else  // the user's files: say plainly what was searched or opened, details on demand
+              ui.tools.insertAdjacentHTML("beforeend", `<details class="fold"><summary dir="auto">${esc(ev.label || ev.name)}</summary>
+                <pre dir="auto">${esc(ev.output)}</pre></details>`);
+            ui.status.textContent = "Working…";
+            break;
+          case "opened_image":
+            ui.tools.insertAdjacentHTML("beforeend", `<img class="gen" src="${ev.url}" alt="${esc(ev.name)}" title="${esc(ev.name)}" style="max-height: 220px">`);
             break;
           case "escalate":
             ui.status.textContent = "This one needs more thought. Thinking it through…";

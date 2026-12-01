@@ -31,6 +31,8 @@ from smarkv.engine.server import ServerError
 from smarkv.kb import index as kb_index
 from smarkv.kb.store import Hit, KnowledgeBase
 from smarkv.media import images, video
+from smarkv.tools import files as file_tools
+from smarkv.tools import screens
 from smarkv.tools.sandbox import TOOL_SPEC, run_python
 
 SYSTEM_PROMPT = (
@@ -77,6 +79,9 @@ def _abilities_note(gov) -> str:
     if has("vision"):
         can.append("look at pictures and screenshots: the user adds them with \"Add a file or picture\" or pastes "
                    "them into the question box")
+        if screens.folders():
+            can.append("look at the user's latest screenshot by itself: when they ask about their screenshot, SmarkV "
+                       "opens the newest one from their Screenshots folder and shows it to you")
     if has("image"):
         can.append("draw pictures when the user writes \"draw ...\"")
     if has("video"):
@@ -151,7 +156,24 @@ def run(gov: Governor, messages: list[dict], level_choice: str = "auto",
     if video_prompt:
         yield from _film(gov, video_prompt)
         return
+    shot_attached = False
+    if screens.wanted([router.text_of(m["content"]) for m in messages if m["role"] == "user"]) \
+            and not router.has_image(messages[-1:]):
+        shot = screens.latest()
+        if shot is not None and gov.installed("vision") is not None:
+            try:
+                url = screens.data_url(shot)
+            except (OSError, ValueError) as e:
+                yield {"type": "status", "text": f"Couldn't open your latest screenshot ({e})."}
+            else:
+                last = messages[-1]
+                messages = [*messages[:-1], {**last, "content": [
+                    {"type": "text", "text": router.text_of(last["content"])},
+                    {"type": "image_url", "image_url": {"url": url}}]}]
+                yield {"type": "screenshot", "name": shot.name, "ago": screens.ago(shot), "url": url}
+                shot_attached = True
     route = router.route(messages)
+    file_q = file_tools.mentions_files(user_text) and not shot_attached  # the screenshot is already there
     pre_hits: list[Hit] | None = None
     if personal and kb is not None:
         # What SmarkV learned (the trained small model) answers questions about the user's files; anything
@@ -173,6 +195,8 @@ def run(gov: Governor, messages: list[dict], level_choice: str = "auto",
                "reasons": ["image: the vision expert answers"], "domain": "vision"}
     elif level_choice == "auto":
         d = effort.detect(user_text, history_len=len(messages))
+        if d.level == "instant" and file_q:  # only the brain can find and open the user's files
+            d = effort.Decision("normal", d.score, ["about your files: the main brain can open them"])
         level = effort.LEVELS[d.level]
         yield {"type": "decision", "level": d.level, "auto": True, "reasons": d.reasons, "domain": route.domain}
     else:
@@ -197,7 +221,8 @@ def run(gov: Governor, messages: list[dict], level_choice: str = "auto",
         if personal:
             model, lora, title = _personal_model(gov)
         elif route.domain == "vision":
-            model = gov.installed("vision")
+            brain = gov.installed("brain")
+            model = brain if brain is not None and _sees_images(brain) else gov.installed("vision")
             if model is None:
                 raise GovernorError("To understand images, install the vision expert: "
                                     "smarkv models download vision-4b")
@@ -213,9 +238,13 @@ def run(gov: Governor, messages: list[dict], level_choice: str = "auto",
         if hits:
             msgs = _with_sources(msgs, hits)
         tools = None
-        if route.domain in router.SYSTEM_HINTS and model.role == "brain" and level.attempts == 1:
-            msgs = _add_to_system(msgs, router.SYSTEM_HINTS[route.domain])
-            tools = [TOOL_SPEC]
+        if model.role == "brain" and level.attempts == 1:
+            if route.domain in router.SYSTEM_HINTS:
+                msgs = _add_to_system(msgs, router.SYSTEM_HINTS[route.domain])
+                tools = [TOOL_SPEC]
+            if file_q:
+                msgs = _add_to_system(msgs, file_tools.HINT)
+                tools = (tools or []) + file_tools.SPECS
         can_escalate = (level_choice == "auto" and not personal and route.domain != "vision"
                         and model.role == "instant" and level.name == "instant")
 
@@ -239,7 +268,7 @@ def run(gov: Governor, messages: list[dict], level_choice: str = "auto",
                 else:
                     yield from _stream(server, deep_msgs, level)
         elif tools:
-            yield from _stream_tools(server, msgs, level, tools)
+            yield from _stream_tools(server, msgs, level, tools, images_ok=_sees_images(model))
         else:
             yield from _stream(server, msgs, level)
     except (GovernorError, ServerError) as e:
@@ -394,8 +423,12 @@ def _stream(server, msgs, level, watch_escalate: bool = False):
     return False
 
 
-def _stream_tools(server, msgs, level, tools) -> Iterator[dict]:
-    """Stream an answer, running the model's tool calls (sandboxed Python) between rounds."""
+def _sees_images(model) -> bool:
+    return any("mmproj" in f["file"] for f in model.extra_files)
+
+
+def _stream_tools(server, msgs, level, tools, images_ok: bool = False) -> Iterator[dict]:
+    """Stream an answer, running the model's tool calls (sandboxed Python, the user's files) between rounds."""
     t0 = time.monotonic()
     msgs = list(msgs)
     count, timings_n = 0, 0
@@ -421,26 +454,59 @@ def _stream_tools(server, msgs, level, tools) -> Iterator[dict]:
         msgs.append({"role": "assistant", "content": "".join(content), "tool_calls": [
             {"id": i, "type": "function", "function": {"name": c["name"], "arguments": c["arguments"]}}
             for i, c in zip(ids, calls)]})
+        pictures = []
         for call_id, c in zip(ids, calls):
-            output, code, ok = _run_tool(c)
-            yield {"type": "tool", "name": c["name"], "code": code, "output": output, "ok": ok}
-            msgs.append({"role": "tool", "tool_call_id": call_id, "content": output})
+            r = _run_tool(c, images_ok)
+            yield {"type": "tool", "name": c["name"], "code": r["code"], "output": r["output"][:4000], "ok": r["ok"],
+                   "label": r.get("label", "")}
+            msgs.append({"role": "tool", "tool_call_id": call_id, "content": r["output"]})
+            if r.get("image"):
+                pictures.append(r["image"])
+                yield {"type": "opened_image", "name": r["image"]["name"], "url": r["image"]["url"]}
+        if pictures:  # tool results carry text only: the pictures follow as a message the model can see
+            msgs.append({"role": "user", "content": [
+                {"type": "text", "text": "Here " + ("is the picture" if len(pictures) == 1 else "are the pictures")
+                 + " you opened: " + ", ".join(p["name"] for p in pictures)},
+                *({"type": "image_url", "image_url": {"url": p["url"]}} for p in pictures)]})
     st = _stats({**last_timings, "predicted_n": timings_n or count}, time.monotonic() - t0, count)
     st["tokens_per_sec"] = round(last_timings.get("predicted_per_second", st["tokens_per_sec"]), 1)
     yield st
 
 
-def _run_tool(call: dict) -> tuple[str, str, bool]:
-    if call["name"] != "run_python":
-        return f"Unknown tool {call['name']!r}. The only tool is run_python.", "", False
+def _run_tool(call: dict, images_ok: bool = False) -> dict:
+    """Run one tool call. Returns {"output", "code", "ok", "label"} and, for a picture, "image"."""
     try:
-        code = json.loads(call["arguments"] or "{}").get("code", "")
+        args = json.loads(call["arguments"] or "{}")
     except ValueError:
-        return "The tool arguments were not valid JSON. Call run_python with {\"code\": \"...\"}.", "", False
-    if not code.strip():
-        return "No code given.", "", False
-    r = run_python(code)
-    return r.for_model(), code, r.ok
+        return {"output": f"The arguments for {call['name']} were not valid JSON.", "code": "", "ok": False}
+    if call["name"] == "run_python":
+        code = args.get("code", "")
+        if not code.strip():
+            return {"output": "No code given.", "code": "", "ok": False}
+        r = run_python(code)
+        return {"output": r.for_model(), "code": code, "ok": r.ok, "label": "Checked by running Python"}
+    if call["name"] == "find_files":
+        name, kind, folder = str(args.get("name", "")), str(args.get("kind", "any")), str(args.get("folder", ""))
+        found = file_tools.find(name, kind if kind in ("any", "document", "image") else "any", folder)
+        what = " ".join(x for x in (name, folder) if x) or (kind if kind != "any" else "the newest files")
+        if not found:
+            return {"output": "No matching files. Try other words, fewer words, or another folder.", "code": "",
+                    "ok": False, "label": f"Searched your files for \"{what}\": nothing found"}
+        lines = "\n".join(f"{f['path']}  ({f['modified']}, {f['size_kb']} KB)" for f in found)
+        return {"output": f"Found (newest first):\n{lines}", "code": "", "ok": True,
+                "label": f"Searched your files for \"{what}\": {len(found)} found"}
+    if call["name"] == "open_file":
+        r = file_tools.open_path(str(args.get("path", "")))
+        if r["kind"] == "error":
+            return {"output": r["text"], "code": "", "ok": False, "label": "Couldn't open a file"}
+        if r["kind"] == "image":
+            if not images_ok:
+                return {"output": "This model can't look at pictures.", "code": "", "ok": False,
+                        "label": f"Can't look at {r['name']}"}
+            return {"output": f"Opened the picture {r['name']}; it is shown to you next.", "code": "", "ok": True,
+                    "label": f"Opened {r['name']}", "image": r}
+        return {"output": r["text"], "code": "", "ok": True, "label": f"Read {r['name']}"}
+    return {"output": f"Unknown tool {call['name']!r}.", "code": "", "ok": False}
 
 
 def _attempt(server, msgs, level, seed: int, cancel: threading.Event, progress: list, i: int) -> dict:

@@ -4,7 +4,7 @@
     {
       "id": "brain-gemma4",
       "role": "brain",
-      "title": "Main brain: Gemma 4 uncensored (MoE, 26B total / 4B active, strong Hebrew, thinking mode)",
+      "title": "Main brain: Gemma 4 uncensored (MoE, 26B total / 4B active, strong Hebrew, sees pictures, thinking mode)",
       "repo": "llmfan46/gemma-4-26B-A4B-it-ultra-uncensored-heretic-GGUF",
       "revision": "382b5e6e0009dcb51be50c8301aeb1512442c449",
       "file": "gemma-4-26B-A4B-it-ultra-uncensored-heretic-Q4_K_M.gguf",
@@ -17,6 +17,13 @@
       "profiles": [
         "full",
         "standard"
+      ],
+      "extra_files": [
+        {
+          "file": "gemma-4-26B-A4B-it-mmproj-BF16.gguf",
+          "size_bytes": 1194828000,
+          "sha256": "b3ee6c97d5a5bb1ae9eb93bf14c1d1b51a0179a45ac1076b195931814c759e1e"
+        }
       ]
     },
     {

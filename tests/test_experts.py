@@ -106,8 +106,8 @@ def test_tool_rounds_are_capped():
 
 
 def test_bad_tool_calls_are_answered_not_crashed():
-    assert chat._run_tool({"name": "rm_rf", "arguments": "{}"})[0].startswith("Unknown tool")
-    assert "not valid JSON" in chat._run_tool({"name": "run_python", "arguments": "{oops"})[0]
+    assert chat._run_tool({"name": "rm_rf", "arguments": "{}"})["output"].startswith("Unknown tool")
+    assert "not valid JSON" in chat._run_tool({"name": "run_python", "arguments": "{oops"})["output"]
 
 
 # --- escalation -------------------------------------------------------------------------------

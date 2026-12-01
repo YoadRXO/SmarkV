@@ -41,6 +41,8 @@ async def lifespan(app: FastAPI):
     global gov, kb, study
     mine, my_kb, my_study = Governor(), KnowledgeBase(), LearnStore()
     gov, kb, study = mine, my_kb, my_study
+    from smarkv.tools import files as file_tools
+    threading.Thread(target=file_tools.INDEX.ensure, name="smarkv-file-index-start", daemon=True).start()
     yield
     mine.shutdown()
     my_kb.close()

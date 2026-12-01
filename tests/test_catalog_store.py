@@ -37,7 +37,7 @@ def test_unknown_model():
 def _fake_model(content: bytes) -> catalog.ModelEntry:
     base = catalog.load_catalog()[0]
     return replace(base, id="fake", file="fake.gguf", size_bytes=len(content),
-                   sha256=hashlib.sha256(content).hexdigest())
+                   sha256=hashlib.sha256(content).hexdigest(), extra_files=[])
 
 
 def test_verify_and_install_state(tmp_path):
