@@ -247,7 +247,7 @@ class TrainJob:
             if self.state.get("running"):
                 return False
             self.cancel.clear()
-            self.state = {"running": True, "phase": "starting", "text": "Waiting for the current answer...",
+            self.state = {"running": True, "phase": "starting", "text": "Getting ready (waiting for the current answer to finish)...",
                           "started": time.time()}
         self.thread = threading.Thread(target=self._run, args=(max_passages,), name="smarkv-train", daemon=True)
         self.thread.start()
@@ -263,15 +263,15 @@ class TrainJob:
                     if e == "status":
                         self._set(phase="working", text=ev["text"])
                     elif e == "data":
-                        self._set(phase="data", text=f"Writing practice questions: {ev['done']}/{ev['total']} "
-                                                     f"passages, {ev['examples']} examples",
+                        self._set(phase="data", text=f"Step 1 of 2: reading your files and writing practice questions "
+                                                     f"({ev['done']} of {ev['total']} parts)",
                                   progress=ev["done"] / max(1, ev["total"]))
                     elif e == "step":
-                        self._set(phase="training", text=f"Training: step {ev['step']}/{ev['steps']}",
+                        self._set(phase="training", text=f"Step 2 of 2: learning ({ev['step']} of {ev['steps']})",
                                   progress=ev["step"] / max(1, ev["steps"]), loss=ev["loss"])
                     elif e == "trained":
                         self._set(running=False, phase="done", result=ev, progress=1,
-                                  text=f"Done: {ev['name']} is your personal model.")
+                                  text="Done! SmarkV learned your files.")
             if self.snapshot().get("running"):  # ended without a result (stopped)
                 self._set(running=False, phase="stopped", text="Training stopped.")
         except Exception as e:  # report everything to the page; never kill the server
@@ -290,8 +290,9 @@ def train_status() -> dict:
     act = personal.active()
     return {"installed": env.status().ready, "job": train_job.snapshot(),
             "active": act.name if act else None,
+            "learned_files": act.files if act else [],
             "models": [{"name": a.name, "examples": a.examples, "eval_before": a.eval_before,
-                        "eval_after": a.eval_after, "created": a.created} for a in personal.list_adapters()]}
+                        "eval_after": a.eval_after, "created": a.created, "files": a.files} for a in personal.list_adapters()]}
 
 
 class TrainRequest(BaseModel):

@@ -205,6 +205,23 @@
   #personalList label { display: flex; gap: 10px; align-items: center; min-height: 40px; cursor: pointer; }
   #personalList input { width: 18px; height: 18px; accent-color: var(--primary); }
 
+  .flow { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; counter-reset: st; }
+  .flow li { counter-increment: st; background: var(--soft); border-radius: 14px; padding: 14px 16px 14px 54px; position: relative;
+             display: flex; flex-direction: column; }
+  .flow li::before { content: counter(st); position: absolute; left: 14px; top: 14px; width: 28px; height: 28px; border-radius: 50%;
+                     background: var(--hl); color: var(--on-hl); font-weight: 700; display: grid; place-items: center; font-size: 15px; }
+  .flow li span { color: var(--muted); font-size: 14px; }
+  @media (max-width: 620px) { .flow { grid-template-columns: 1fr; } }
+  .teach { border: 2px solid var(--ink); border-radius: 20px; box-shadow: 5px 5px 0 var(--shadow); padding: 22px 24px;
+           display: flex; flex-direction: column; gap: 14px; }
+  .teach-top { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; }
+  .teach-ic { width: 52px; height: 52px; border-radius: 14px; background: var(--hl); color: var(--on-hl); display: grid; place-items: center; flex: none; }
+  .teach h2 { font-size: 21px; }
+  .teach.err h2 { color: var(--bad); }
+  .tag { font-size: 13px; font-weight: 600; border-radius: 999px; padding: 2px 10px; white-space: nowrap; }
+  .tag.yes { background: var(--good-soft); color: var(--good); }
+  .tag.no { background: var(--soft); color: var(--muted); }
+
   /* ---------- study ---------- */
   .tabs { display: flex; gap: 4px; background: var(--soft); border-radius: 12px; padding: 4px; flex-wrap: wrap; }
   .tabs button { min-height: 40px; padding: 0 16px; border-radius: 9px; border: 0; background: none; color: var(--muted); }
@@ -263,7 +280,7 @@
     .page { padding: 28px 16px 40px; }
     #scroller, #dock { padding-left: 14px; padding-right: 14px; }
   }
-  body.dragging::after { content: "Drop to add to My files"; position: fixed; inset: 0; display: grid; place-items: center;
+  body.dragging::after { content: "Drop to teach SmarkV"; position: fixed; inset: 0; display: grid; place-items: center;
                          background: color-mix(in srgb, var(--bg) 80%, transparent); color: var(--ink); font-size: 26px; font-weight: 600;
                          z-index: 50; pointer-events: none; border: 4px dashed var(--ink); }
 </style>
@@ -276,9 +293,9 @@
     <a href="#ask" data-view="ask">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg>
       Ask</a>
-    <a href="#files" data-view="files">
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/></svg>
-      My files <span class="count" id="fileCount"></span></a>
+    <a href="#teach" data-view="teach">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 9 12 4 2 9l10 5 10-5z"/><path d="M6 11v5c0 1.5 2.7 3 6 3s6-1.5 6-3v-5"/></svg>
+      Teach <span class="count" id="fileCount" title="Files not learned yet"></span></a>
     <a href="#study" data-view="study">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="6" width="14" height="14" rx="2"/><path d="M7 6V4h14v14h-4"/></svg>
       Study <span class="count" id="dueCount"></span></a>
@@ -311,7 +328,7 @@
     <div id="hero">
       <div>
         <h1>What do you want to <span>know</span>?</h1>
-        <div class="lead">Ask in Hebrew or English. Add your own files and SmarkV answers from them.</div>
+        <div class="lead">Ask in Hebrew or English. Teach it your files and it answers with what it learned.</div>
       </div>
       <div id="heroSlot">
         <div id="composer">
@@ -320,7 +337,7 @@
             <label for="input" class="sr">Your question</label>
             <textarea id="input" dir="auto" rows="2" placeholder="For example: explain photosynthesis simply"></textarea>
             <div class="tools-row">
-              <button class="btn sm" id="attach" title="Pictures go into your question. Documents go into My files.">
+              <button class="btn sm" id="attach" title="Pictures go into your question. Documents go to Teach, so SmarkV can learn them.">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
                 Add a file or picture</button>
               <input type="file" id="pick" multiple hidden
@@ -345,9 +362,9 @@
           </div>
           <div id="attachNote"></div>
           <div class="switches">
-            <label><input type="checkbox" id="useFiles" checked> Use my files</label>
+            <label title="Before answering, look up exact details in your files"><input type="checkbox" id="useFiles" checked> Look things up in my files</label>
             <label><input type="checkbox" id="speakToggle"> Read answers aloud</label>
-            <label id="personalWrap" hidden><input type="checkbox" id="usePersonal"> Answer in my style</label>
+            <label id="personalWrap" hidden title="For questions about your files, SmarkV answers with the model it trained on them"><input type="checkbox" id="usePersonal"> Use what SmarkV learned</label>
           </div>
         </div>
       </div>
@@ -361,8 +378,8 @@
         </div>
       </div>
       <div class="steps">
-        <a class="step" href="#files"><small>STEP 1</small><b>Add your files</b><span>PDF, Word or notes. SmarkV reads them, and nothing leaves your computer.</span></a>
-        <a class="step" href="#ask" data-focus><small>STEP 2</small><b>Ask about them</b><span>Answers show the exact part of your file they came from.</span></a>
+        <a class="step" href="#teach"><small>STEP 1</small><b>Teach it your files</b><span>Add notes, books or documents, and SmarkV trains on them. Nothing leaves your computer.</span></a>
+        <a class="step" href="#ask" data-focus><small>STEP 2</small><b>Ask about them</b><span>It answers with what it learned, and shows the part of your file it came from.</span></a>
         <a class="step" href="#study"><small>STEP 3</small><b>Study them</b><span>Flashcards and quizzes made from your files, a few minutes a day.</span></a>
       </div>
     </div>
@@ -371,13 +388,20 @@
   <div id="dock"></div>
 </section>
 
-<!-- ================= MY FILES ================= -->
-<section class="view page" id="view-files" aria-label="My files">
+<!-- ================= TEACH ================= -->
+<section class="view page" id="view-teach" aria-label="Teach SmarkV">
   <div class="wrap">
     <div>
-      <h1>My files</h1>
-      <div class="lead">SmarkV can only read files you add here. Add your notes, books or work documents, then ask about them on the Ask page. They stay on this computer.</div>
+      <h1>Teach SmarkV</h1>
+      <div class="lead">Give SmarkV your notes, books or documents. It studies them and learns them, like you would for a test. Everything stays on this computer.</div>
     </div>
+
+    <ol class="flow" aria-label="How it works">
+      <li><b>Add files</b><span>PDF, Word, notes…</span></li>
+      <li><b>Teach</b><span>SmarkV trains on them</span></li>
+      <li><b>Ask</b><span>It answers with what it learned</span></li>
+    </ol>
+
     <button class="dropzone" id="drop">
       <span class="ic"><svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4M6 10l6-6 6 6"/><path d="M4 20h16"/></svg></span>
       <b>Drag files here, or click to choose</b>
@@ -387,27 +411,35 @@
     <input type="file" id="filePick" multiple hidden
            accept=".pdf,.docx,.html,.htm,.txt,.md,.markdown,.rst,.csv,.tsv,.json,.yaml,.yml,.tex,.srt,.py,.js,.ts,.java,.c,.cpp,.cs,.go,.rs,.sql,.sh">
     <div id="uploadStatus" role="status"></div>
-    <div id="fileList"></div>
-    <section style="display: flex; flex-direction: column; gap: 16px" id="afterBox">
-      <h2>After you add a file, you can:</h2>
-      <div class="tiles3">
-        <div class="tile"><b>Ask questions about it</b><span>"What does chapter 3 say about...?" The answer shows where in the file it found it.</span></div>
-        <div class="tile"><b>Study it</b><span>Get flashcards, a quiz, or a short summary on the Study page.</span></div>
-        <div class="tile"><b>Teach SmarkV your style</b><span>Optional. SmarkV practises on your files, then writes more like them.</span></div>
-      </div>
-    </section>
-    <section class="empty-box" id="trainBox" style="display: flex; flex-direction: column; gap: 12px">
-      <h2>Teach SmarkV your style <span class="muted small" style="font-weight: 400">(optional)</span></h2>
-      <div class="muted">SmarkV practises answering questions about your files, so it learns their words and style. It takes about
-        10–20 minutes, and questions wait until it's done.</div>
-      <div class="pick">
-        <button class="btn primary" id="trainBtn">Start teaching</button>
-        <button class="btn sm" id="trainStop" hidden>Stop</button>
+
+    <section class="teach" id="teachBox" aria-live="polite">
+      <div class="teach-top">
+        <span class="teach-ic"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 9 12 4 2 9l10 5 10-5z"/><path d="M6 11v5c0 1.5 2.7 3 6 3s6-1.5 6-3v-5"/></svg></span>
+        <div style="flex: 1; min-width: 220px">
+          <h2 id="teachHead">Add a file to start</h2>
+          <div class="muted" id="teachText">SmarkV learns from the files you add above.</div>
+        </div>
+        <div class="pick">
+          <button class="btn primary" id="trainBtn" style="min-height: 52px; padding: 0 24px; font-size: 17px" disabled>Teach SmarkV</button>
+          <button class="btn sm" id="trainStop" hidden>Stop</button>
+        </div>
       </div>
       <div class="pbar" id="trainBar" hidden><i></i></div>
-      <div id="trainText"></div>
-      <div id="personalList"></div>
+      <div class="muted small" id="trainEta"></div>
     </section>
+
+    <section style="display: flex; flex-direction: column; gap: 12px">
+      <div>
+        <h2>Your files</h2>
+        <div class="muted small" style="margin-top: 4px">SmarkV also keeps your files, to look up exact details like names, numbers and dates while it answers.</div>
+      </div>
+      <div id="fileList"></div>
+    </section>
+
+    <details class="fold" id="versions" hidden>
+      <summary>Earlier trainings</summary>
+      <div id="personalList" style="padding-top: 4px"></div>
+    </details>
   </div>
 </section>
 
@@ -496,13 +528,14 @@ paintThemeBtn();
 
 // ---------- views ----------
 function showView(v) {
-  if (!["ask", "files", "study"].includes(v)) v = "ask";
+  if (v === "files") v = "teach";  // old links
+  if (!["ask", "teach", "study"].includes(v)) v = "ask";
   for (const s of document.querySelectorAll(".view")) s.classList.toggle("on", s.id === `view-${v}`);
   for (const a of document.querySelectorAll("nav.main a")) {
     if (a.dataset.view === v) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   }
   $("newChat").hidden = !(v === "ask" && history.length);
-  if (v === "files") { loadFiles(); loadTrain(); }
+  if (v === "teach") { loadFiles(); loadTrain(); }
   if (v === "study") showTab(stab);
   if (v === "ask") $("input").focus();
 }
@@ -817,10 +850,10 @@ $("input").addEventListener("paste", e => {
   const files = [...(e.clipboardData?.files || [])].filter(f => f.type.startsWith("image/"));
   if (files.length) { e.preventDefault(); addImages(files); }
 });
-function takeFiles(files) {  // pictures go into the question, documents into My files
+function takeFiles(files) {  // pictures go into the question, documents to Teach
   const imgs = files.filter(f => f.type.startsWith("image/")), docs = files.filter(f => !f.type.startsWith("image/"));
   if (imgs.length) addImages(imgs);
-  if (docs.length) { upload(docs); note(`Adding ${docs.map(f => f.name).join(", ")} to My files. You can ask about ${docs.length > 1 ? "them" : "it"} in a moment.`); }
+  if (docs.length) { upload(docs); note(`Adding ${docs.map(f => f.name).join(", ")}. SmarkV can look things up in ${docs.length > 1 ? "them" : "it"} right away; open Teach so it learns ${docs.length > 1 ? "them" : "it"}.`); }
 }
 async function shrink(file, max = 1536) {
   const url = URL.createObjectURL(file);
@@ -851,68 +884,103 @@ function when(ts) {
     : d.toLocaleDateString(undefined, { day: "numeric", month: "short" });
 }
 const ext = name => (name.split(".").pop() || "").slice(0, 4).toUpperCase();
+let learnStart = null;
+let files = [], train = { installed: false, job: {}, models: [], learned_files: [] };
 async function loadFiles() {
   try {
     const d = await (await fetch("/api/files")).json();
-    $("fileCount").textContent = d.files.length || "";
-    $("afterBox").hidden = d.files.length > 0;
-    $("fileList").innerHTML = d.files.length ? `<div class="card"><div class="frow head"><span>File</span><span class="c2">Passages</span><span class="c3">Added</span><span></span></div>`
-      + d.files.map(f => `<div class="frow"><span class="fname"><span class="ftype">${esc(ext(f.name))}</span><span dir="auto" title="${esc(f.name)} · ${size(f.size)}">${esc(f.name)}</span></span>
-          <span class="c2 muted">${f.passages}</span><span class="c3 muted">${when(f.added)}</span>
-          <button class="x" data-id="${f.id}" data-name="${esc(f.name)}" aria-label="Forget ${esc(f.name)}" title="Forget this file">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>`).join("") + `</div>`
-      : `<div class="empty-box"><h2>No files yet</h2><div class="muted" style="margin-top: 6px">Until you add some, SmarkV answers from what it already knows.</div></div>`;
+    files = d.files;
     if (!d.search_available) $("uploadStatus").textContent = "SmarkV's file reader isn't installed yet. In a terminal run: smarkv models download embed-0.6b";
   } catch {}
+  renderTeach();
 }
+const learnedSet = () => new Set(train.learned_files || []);
+function renderFiles() {
+  const known = learnedSet();
+  $("fileList").innerHTML = files.length ? `<div class="card"><div class="frow head"><span>File</span><span class="c2">Learned</span><span class="c3">Added</span><span></span></div>`
+    + files.map(f => `<div class="frow"><span class="fname"><span class="ftype">${esc(ext(f.name))}</span><span dir="auto" title="${esc(f.name)} · ${size(f.size)}">${esc(f.name)}</span></span>
+        <span class="c2">${known.has(f.name) ? `<span class="tag yes">Learned ✓</span>` : `<span class="tag no">Not yet</span>`}</span>
+        <span class="c3 muted">${when(f.added)}</span>
+        <button class="x" data-id="${f.id}" data-name="${esc(f.name)}" aria-label="Forget ${esc(f.name)}" title="Forget this file">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>`).join("") + `</div>`
+    : `<div class="empty-box"><b>No files yet</b><div class="muted" style="margin-top: 6px">Until you add some, SmarkV answers from what it already knows.</div></div>`;
+}
+function renderTeach() {
+  renderFiles();
+  const j = train.job || {}, known = learnedSet();
+  const fresh = files.filter(f => !known.has(f.name));
+  $("fileCount").textContent = fresh.length || "";
+  let head, text, btn = "Teach SmarkV", can = true, eta = "";
+  if (!train.installed) {
+    head = "One-time setup needed"; can = false;
+    text = "Teaching needs a training kit on this computer (about 10 GB, once). In a terminal run: smarkv train setup";
+  } else if (j.running) {
+    head = "SmarkV is learning your files…"; can = false; text = j.text || "";
+    const p = j.progress || 0;
+    if (j.phase === "training" && !learnStart) learnStart = { t: Date.now(), p };
+    const rate = learnStart && p > learnStart.p ? (Date.now() - learnStart.t) / (p - learnStart.p) : 0;  // ms per 100%
+    eta = rate ? `About ${Math.max(1, Math.round(rate * (1 - p) / 60000))} minutes left. Questions wait until it's done.`
+               : "This takes about 15–30 minutes. Questions wait until it's done.";
+  } else if ((learnStart = null), j.phase === "error") {
+    head = "Teaching didn't finish"; text = j.text || ""; btn = "Try again";
+  } else if (!files.length) {
+    head = "Add a file to start"; text = "SmarkV learns from the files you add above."; can = false;
+  } else if (fresh.length) {
+    head = `${fresh.length} file${fresh.length > 1 ? "s" : ""} not learned yet`;
+    text = (j.phase === "done" ? "Done! SmarkV learned your files. " : "") +
+      `Click Teach and SmarkV trains on ${known.size ? "all your files again, with the new ones" : "them"}. It takes about 15–30 minutes, and questions wait until it's done.`;
+  } else {
+    head = "SmarkV has learned all your files ✓"; btn = "Teach again";
+    text = "Ask about them on the Ask page. Add more files any time and teach it again.";
+  }
+  $("teachHead").textContent = head;
+  $("teachText").textContent = text;
+  $("teachBox").classList.toggle("err", j.phase === "error");
+  $("trainBtn").textContent = btn; $("trainBtn").disabled = !can;
+  $("trainBtn").className = "btn " + (btn === "Teach again" ? "" : "primary");
+  $("trainStop").hidden = !j.running;
+  $("trainBar").hidden = !j.running;
+  $("trainBar").querySelector("i").style.width = `${Math.round((j.progress || 0) * 100)}%`;
+  $("trainEta").textContent = eta;
+  $("versions").hidden = train.models.length < 2;
+  $("personalList").innerHTML = [{ name: null }, ...train.models].map(m => `<label><input type="radio" name="pm" value="${m.name ?? ""}"
+      ${train.active === m.name ? "checked" : ""}> ${m.name ? `${new Date(m.created * 1000).toLocaleString()} · ${m.files?.length || "?"} files` : "Don't use any"}</label>`).join("");
+  $("personalWrap").hidden = !train.active;
+  $("usePersonal").checked = !!train.active && localStorage.getItem("smarkv-use-learned") !== "0";
+}
+$("usePersonal").onchange = () => localStorage.setItem("smarkv-use-learned", $("usePersonal").checked ? "1" : "0");
 $("fileList").onclick = async e => {
   const b = e.target.closest("button[data-id]"); if (!b) return;
-  if (!confirm(`Forget "${b.dataset.name}"? SmarkV will stop using it. The file on your computer isn't touched.`)) return;
+  if (!confirm(`Forget "${b.dataset.name}"? SmarkV stops looking things up in it. The file on your computer isn't touched.`)) return;
   await fetch(`/api/files/${b.dataset.id}`, { method: "DELETE" });
   loadFiles();
 };
-async function upload(files) {
-  if (!files.length) return;
+async function upload(list) {
+  if (!list.length) return;
   $("uploadStatus").className = "";
-  $("uploadStatus").textContent = `Reading ${files.length} file${files.length > 1 ? "s" : ""}…` + (controller ? " (right after the current answer)" : "");
+  $("uploadStatus").textContent = `Reading ${list.length} file${list.length > 1 ? "s" : ""}…` + (controller ? " (right after the current answer)" : "");
   const fd = new FormData();
-  for (const f of files) fd.append("files", f, f.name);
+  for (const f of list) fd.append("files", f, f.name);
   try {
     const res = await fetch("/api/files", { method: "POST", body: fd });
     const d = await res.json();
     if (!res.ok) throw new Error(d.detail || `Server error ${res.status}`);
     $("uploadStatus").textContent = d.results.map(r => !r.ok ? `✗ ${r.error}`
-      : r.skipped ? `= ${r.name} was already added` : `✓ ${r.name} is ready. Ask about it on the Ask page.`).join("\n");
-    if (document.body.classList.contains("chatting") || location.hash !== "#files")
-      note(d.results.map(r => r.ok ? `✓ ${r.name} is ready. Ask about it.` : `✗ ${r.error}`).join("  "));
+      : r.skipped ? `= ${r.name} was already added` : `✓ ${r.name} added.`).join("\n")
+      + (d.results.some(r => r.ok && !r.skipped) ? "\nNow click Teach SmarkV below so it learns it." : "");
+    if (location.hash !== "#teach")
+      note(d.results.map(r => r.ok ? `✓ ${r.name} added. Open Teach so SmarkV learns it.` : `✗ ${r.error}`).join("  "));
   } catch (e) { $("uploadStatus").textContent = `✗ ${e.message}`; $("uploadStatus").className = "err"; }
   loadFiles(); poll();
 }
 
-// ---------- teach SmarkV your style (personal model) ----------
+// ---------- teaching (training on the files) ----------
 let trainTimer = null;
 async function loadTrain() {
-  let d;
-  try { d = await (await fetch("/api/train")).json(); } catch { return; }
-  const j = d.job || {};
-  $("trainBtn").disabled = !!j.running || !d.installed;
-  $("trainStop").hidden = !j.running;
-  $("trainBar").hidden = !j.running && j.phase !== "done";
-  $("trainBar").querySelector("i").style.width = `${Math.round((j.progress || 0) * 100)}%`;
-  let text = d.installed ? (j.text || "") : "This needs a one-time setup first. In a terminal run: smarkv train setup";
-  const r = j.result;
-  if (j.phase === "done" && r && r.eval_before != null)
-    text += `\nMistakes on practice questions it hadn't seen: ${r.eval_before.toFixed(2)} → ${r.eval_after.toFixed(2)} (lower is better).`;
-  $("trainText").textContent = text;
-  $("trainText").classList.toggle("err", j.phase === "error");
-  $("personalList").innerHTML = d.models.length ? `<div class="muted small">Which version to use:</div>` +
-    [{ name: null }, ...d.models].map(m => `<label><input type="radio" name="pm" value="${m.name ?? ""}"
-        ${d.active === m.name ? "checked" : ""}> ${m.name ? esc(m.name) : "Don't use one"}
-        ${m.name ? `<span class="muted small">${m.examples} practice questions</span>` : ""}</label>`).join("") : "";
-  $("personalWrap").hidden = !d.active;
-  if (!d.active) $("usePersonal").checked = false;
+  try { train = await (await fetch("/api/train")).json(); } catch { return; }
+  renderTeach();
   clearTimeout(trainTimer);
-  if (j.running) trainTimer = setTimeout(loadTrain, 1500);
+  if (train.job?.running) trainTimer = setTimeout(loadTrain, 2000);
 }
 $("personalList").onchange = async e => {
   await fetch("/api/train/use", { method: "POST", headers: { "Content-Type": "application/json" },
@@ -920,8 +988,11 @@ $("personalList").onchange = async e => {
   loadTrain();
 };
 $("trainBtn").onclick = async () => {
-  const res = await fetch("/api/train", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
-  if (!res.ok) { $("trainText").textContent = (await res.json()).detail || `Error ${res.status}`; return; }
+  const passages = Math.min(200, Math.max(40, files.length * 12));  // more files, more practice
+  const res = await fetch("/api/train", { method: "POST", headers: { "Content-Type": "application/json" },
+                                          body: JSON.stringify({ passages }) });
+  if (!res.ok) { $("teachText").textContent = (await res.json()).detail || `Error ${res.status}`; return; }
+  $("uploadStatus").textContent = "";
   loadTrain();
 };
 $("trainStop").onclick = () => fetch("/api/train/stop", { method: "POST" }).then(loadTrain);
@@ -946,7 +1017,7 @@ function showTab(t) {
 }
 async function fillFiles() {
   const d = await api("/api/files");
-  const opts = d.files.map(f => `<option value="${f.id}">${esc(f.name)}</option>`).join("") || `<option value="">Add a file in My files first</option>`;
+  const opts = d.files.map(f => `<option value="${f.id}">${esc(f.name)}</option>`).join("") || `<option value="">Add a file in Teach first</option>`;
   for (const id of ["cardsFile", "quizFile", "sumFile"]) { const v = $(id).value; $(id).innerHTML = opts; if (v) $(id).value = v; }
 }
 async function refreshDue() {
@@ -1003,7 +1074,7 @@ addEventListener("keydown", e => {
   else if ($("reviewBox").dataset.flipped && "1234".includes(e.key)) rate(+e.key);
 });
 $("makeCards").onclick = async () => {
-  const id = +$("cardsFile").value; if (!id) { location.hash = "files"; return; }
+  const id = +$("cardsFile").value; if (!id) { location.hash = "teach"; return; }
   $("makeCards").disabled = true; $("makeNote").className = "small"; $("makeNote").textContent = "Reading the file and writing cards (about a minute)…";
   try { const r = await api("/api/learn/cards", { file_id: id, n: 10 });
         $("makeNote").textContent = `✓ ${r.added} new cards from ${r.file}.`; startReview(); refreshDue(); }
@@ -1030,7 +1101,7 @@ async function loadProgress() {
 }
 let quiz = null;
 $("makeQuiz").onclick = async () => {
-  const id = +$("quizFile").value; if (!id) { location.hash = "files"; return; }
+  const id = +$("quizFile").value; if (!id) { location.hash = "teach"; return; }
   $("makeQuiz").disabled = true; $("quizBox").innerHTML = `<div class="status" style="margin-top: 16px">Writing questions (about a minute)…</div>`;
   try {
     quiz = await api("/api/learn/quiz", { file_id: id, n: +$("quizN").value || 6 });
@@ -1055,7 +1126,7 @@ async function gradeQuiz() {
   $("gradeQuiz").outerHTML = `<div class="stat" style="max-width: 240px"><b>${r.score} / ${r.total}</b><span>your score</span></div>`;
 }
 $("makeSum").onclick = async () => {
-  const id = +$("sumFile").value; if (!id) { location.hash = "files"; return; }
+  const id = +$("sumFile").value; if (!id) { location.hash = "teach"; return; }
   $("makeSum").disabled = true; $("sumBox").innerHTML = `<div class="status">Reading the whole file and summarizing (1–3 minutes the first time)…</div>`;
   try { const r = await api("/api/learn/summary", { file_id: id }); $("sumBox").innerHTML = md(r.summary); }
   catch (e) { $("sumBox").innerHTML = `<div class="err">✗ ${esc(e.message)}</div>`; }

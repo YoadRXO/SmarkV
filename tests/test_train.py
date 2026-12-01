@@ -162,8 +162,32 @@ def test_chat_personal_loads_fast_model_with_adapter():
     gov.ensure = ensure
     evs = list(chat.run(gov, [{"role": "user", "content": "hi"}], level_choice="max", personal=True))
     assert seen == {"model": "fast-4b", "lora": Path(personal.active().file)}
-    assert evs[0]["reasons"] == ["your personal model"] and evs[0]["level"] == "normal", "no Max for personal"
+    assert evs[0]["reasons"] == ["what SmarkV learned from your files"] and evs[0]["level"] == "normal", "no Max"
     assert any(e["type"] == "model" and e["id"] == "personal" for e in evs)
+
+
+def test_learned_model_answers_only_questions_about_the_files(monkeypatch):
+    """The trained small model is used when the question matches the user's files; the brain answers the rest."""
+    from test_chat_flow import FakeGov
+
+    from smarkv.kb import index as kb_index
+    from smarkv.kb.store import Hit
+    from smarkv.models import catalog
+    personal.register(_fake_adapter("p1"))
+    gov = FakeGov()
+    gov.installed = lambda role: catalog.get("fast-4b")
+    seen = []
+    gov.ensure = lambda model, lora=None: (seen.append(lora), gov.server)[1]
+    gov.embedder = None  # the search itself is faked below
+    hits = []
+    monkeypatch.setattr(kb_index, "search", lambda kb, emb, q: list(hits))
+    kb = object()
+    list(chat.run(gov, [{"role": "user", "content": "tell me a joke"}], personal=True, kb=kb))
+    assert seen[-1] is None, "not about the files: no adapter"
+    hits.append(Hit(chunk_id=1, file_id=1, file_name="bio.md", idx=0, text="Mitosis makes two cells.", similarity=0.8, score=1.0))
+    evs = list(chat.run(gov, [{"role": "user", "content": "what does mitosis make?"}], personal=True, kb=kb))
+    assert Path(personal.active().file) in seen[1:], f"about the files: the learned model {seen}"
+    assert any(e["type"] == "sources" for e in evs), "and the passage is shown"
 
 
 # --- the pipeline with a fake trainer ------------------------------------------------------------
@@ -264,3 +288,12 @@ def test_grounded_examples_look_like_file_search():
     live = chat._with_sources([{"role": "system", "content": chat.SYSTEM_PROMPT}],
                               [Hit(1, 1, "notes.md", 0, "The passage.", 0.9, 0.1)])
     assert live[0]["content"] == grounded["messages"][0]["content"]
+
+
+def test_pairs_survive_hebrew_quotes():
+    """Hebrew uses " inside words (ק"מ) and around names; an unescaped one must not throw away the whole reply."""
+    from smarkv.train.data import parse_pairs
+    reply = '```json\n[{"q": "מה המרחק לשמש?", "a": "בערך 150 מיליון ק"מ."},\n {"q": "למה מאדים נקרא "הכוכב האדום"?", "a": "בגלל תחמוצת הברזל שעל פניו."}]\n```'
+    assert parse_pairs(reply) == [("מה המרחק לשמש?", 'בערך 150 מיליון ק"מ.'),
+                                  ('למה מאדים נקרא "הכוכב האדום"?', "בגלל תחמוצת הברזל שעל פניו.")]
+    assert parse_pairs('[{"q": "What is 2+2?", "a": "It is 4."}]') == [("What is 2+2?", "It is 4.")]

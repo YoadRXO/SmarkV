@@ -54,6 +54,9 @@ def pick_passages(kb: KnowledgeBase, file_ids: list[int] | None, limit: int, see
     return out
 
 
+_LOOSE_PAIR = re.compile(r'"q"\s*:\s*"(.*?)"\s*,\s*"a"\s*:\s*"(.*?)"\s*}', re.S)
+
+
 def parse_pairs(reply: str) -> list[tuple[str, str]]:
     """The JSON array from a model reply, tolerating code fences and chatter around it."""
     m = re.search(r"\[.*\]", reply, re.S)
@@ -62,7 +65,9 @@ def parse_pairs(reply: str) -> list[tuple[str, str]]:
     try:
         items = json.loads(m.group(0))
     except ValueError:
-        return []
+        # Hebrew writes " inside words (ק"מ, צה"ל) and around names, which models often leave unescaped and which
+        # breaks the JSON: read the pairs by their keys instead of dropping the whole reply.
+        items = [{"q": q, "a": a} for q, a in _LOOSE_PAIR.findall(m.group(0))]
     out = []
     for it in items if isinstance(items, list) else []:
         if isinstance(it, dict):
@@ -96,7 +101,7 @@ def generate(server, passages: list[tuple[str, str]], out: Path, per_passage: in
             return []
         name, text = item
         r = server.chat([{"role": "user", "content": QA_PROMPT.format(name=name, n=per_passage, text=text)}],
-                        thinking=False, max_tokens=1200, temperature=0.7)
+                        thinking=False, max_tokens=max(1200, 300 * per_passage), temperature=0.7)
         return parse_pairs(r["content"])
 
     count = 0

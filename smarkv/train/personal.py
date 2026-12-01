@@ -10,7 +10,7 @@ import json
 import shutil
 import time
 from collections.abc import Callable, Iterator
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from smarkv import paths
@@ -29,6 +29,7 @@ class Adapter:
     eval_before: float | None = None
     eval_after: float | None = None
     base: str = env.BASE_MODEL_ID
+    files: list[str] = field(default_factory=list)  # the files it learned (names), for "Learned ✓" in the UI
 
 
 def adapters_dir() -> Path:
@@ -111,10 +112,14 @@ def run(gov, kb: KnowledgeBase, *, file_ids: list[int] | None = None, data_file:
     # 1. Examples: from the user's file, or written by the brain from their files.
     if data_file:
         examples = train_data.count_examples(data_file)
+        learned = []
         shutil.copyfile(data_file, run_dir / "data.jsonl")
         yield {"event": "data_done", "examples": examples, "file": str(run_dir / "data.jsonl"), "seconds": 0}
     else:
         passages = train_data.pick_passages(kb, file_ids, max_passages)
+        learned = sorted({name for name, _ in passages})
+        # A short file has few passages: ask more questions about each, so one page of notes is enough to learn from.
+        per_passage = max(per_passage, min(10, -(-24 // len(passages))))
         if not passages:
             raise ValueError("No files to learn from. Add some first (smarkv kb add, or the Files panel).")
         model, _ = gov.model_for(effort.LEVELS["normal"])  # the best writer installed
@@ -147,6 +152,6 @@ def run(gov, kb: KnowledgeBase, *, file_ids: list[int] | None = None, data_file:
     adapters_dir().mkdir(parents=True, exist_ok=True)
     env.convert(run_dir / "adapter", out)
     a = Adapter(name=name, file=str(out), created=time.time(), examples=examples,
-                eval_before=result.get("eval_before"), eval_after=result.get("eval_after"))
+                eval_before=result.get("eval_before"), eval_after=result.get("eval_after"), files=learned)
     register(a, make_active=activate)
     yield {"event": "trained", **asdict(a)}

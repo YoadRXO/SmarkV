@@ -200,6 +200,6 @@ def test_model_hears_about_files():
 
         def files(self):
             return [type("F", (), {"name": n})() for n in self.names]
-    assert "My files" in _files_note(KB([])) and "don't say" in _files_note(KB([]))
+    assert "Teach" in _files_note(KB([])) and "don't say" in _files_note(KB([]))
     note = _files_note(KB(["bio.pdf", "notes.md"]))
     assert "bio.pdf, notes.md" in note and "CAN read" in note

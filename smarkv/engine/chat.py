@@ -58,7 +58,7 @@ FILES_PROMPT = (
 )
 NO_FILES_PROMPT = (
     "\n\nThe user hasn't added any files to SmarkV yet. If they ask about their files or documents, don't say "
-    "you can't access files: tell them to open \"My files\" at the top of SmarkV (or drag files into the window). "
+    "you can't access files: tell them to open \"Teach\" at the top of SmarkV (or drag files into the window). "
     "SmarkV can read PDF, Word, HTML, text, Markdown and code files, then answer from them, make flashcards "
     "and quizzes, and train a personal model on them."
 )
@@ -72,7 +72,7 @@ def _abilities_note(gov) -> str:
             return gov.installed(role) is not None
         except Exception:
             return False
-    can = ["read the user's files once they add them under \"My files\" (PDF, Word, web pages, text, notes, code)",
+    can = ["learn the user's files: they add them under \"Teach\" (PDF, Word, web pages, text, notes, code) and SmarkV trains on them and also keeps them to look up exact details",
            "make flashcards, quizzes and summaries of those files on the \"Study\" page"]
     if has("vision"):
         can.append("look at pictures and screenshots: the user adds them with \"Add a file or picture\" or pastes "
@@ -143,19 +143,29 @@ def _stats(timings: dict, wall: float, tokens: int) -> dict:
 def run(gov: Governor, messages: list[dict], level_choice: str = "auto",
         kb: KnowledgeBase | None = None, personal: bool = False) -> Iterator[dict]:
     user_text = next((router.text_of(m["content"]) for m in reversed(messages) if m["role"] == "user"), "")
-    image_prompt = None if personal else images.wants_image(user_text)
+    image_prompt = images.wants_image(user_text)
     if image_prompt:
         yield from _draw(gov, image_prompt)
         return
-    video_prompt = None if personal else video.wants_video(user_text)
+    video_prompt = video.wants_video(user_text)
     if video_prompt:
         yield from _film(gov, video_prompt)
         return
     route = router.route(messages)
+    pre_hits: list[Hit] | None = None
+    if personal and kb is not None:
+        # What SmarkV learned (the trained small model) answers questions about the user's files; anything
+        # else goes to the brain, whose general knowledge and Hebrew are much better.
+        try:
+            pre_hits = kb_index.search(kb, gov.embedder, _retrieval_query(messages))
+        except Exception:
+            pre_hits = []
+        if not pre_hits or route.domain == "vision":
+            personal = False
     if personal:
         # The personal model is the fast model + your adapter: it answers directly, without thinking.
         level = effort.LEVELS["normal"]
-        yield {"type": "decision", "level": level.name, "auto": False, "reasons": ["your personal model"],
+        yield {"type": "decision", "level": level.name, "auto": False, "reasons": ["what SmarkV learned from your files"],
                "domain": "general"}
     elif route.domain == "vision":
         level = effort.LEVELS["normal"]  # the vision model answers directly
@@ -172,16 +182,16 @@ def run(gov: Governor, messages: list[dict], level_choice: str = "auto",
 
     gov.busy += 1
     try:
-        hits: list[Hit] = []
-        if kb is not None:
+        hits: list[Hit] = pre_hits or []
+        if kb is not None and pre_hits is None:
             try:
                 hits = kb_index.search(kb, gov.embedder, _retrieval_query(messages))
             except Exception as e:  # search trouble must never block the answer
                 yield {"type": "status", "text": f"Couldn't search your files ({e}). Answering without them."}
-            if hits:
-                yield {"type": "sources", "items": [
-                    {"n": i + 1, "file": h.file_name, "text": h.text, "similarity": h.similarity}
-                    for i, h in enumerate(hits)]}
+        if hits:
+            yield {"type": "sources", "items": [
+                {"n": i + 1, "file": h.file_name, "text": h.text, "similarity": h.similarity}
+                for i, h in enumerate(hits)]}
 
         lora = None
         if personal:
