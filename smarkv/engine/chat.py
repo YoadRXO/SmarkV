@@ -115,9 +115,10 @@ SOLVE_WORDS = re.compile(r"\b(solve|find|calculate|compute|determine|answer)\b|�
                          r"|כמה|הוכח|תוכיח|פתרון", re.IGNORECASE)
 PICTURE_PROBLEM_HINT = (
     "The user's picture contains a problem to solve. Work like this, and show it:\n"
-    "1. Read the picture carefully and write down exactly what it shows before anything else: every element, every "
-    "value with its unit, and how they connect (for a circuit: each component, its value, and the two nodes it sits "
-    "between; the direction of each source). Don't guess: if something is unclear, say what and what you assume.\n"
+    "1. Start your answer with a short section \"What I see in the picture\": every element, every value with its "
+    "unit, and how they connect (for a circuit: one line per component: name, value, the two nodes it sits between, "
+    "and for sources which side is + or where the arrow points). Look once, carefully; don't keep re-checking. If "
+    "something is unclear, write your assumption in that list, so the user can correct it.\n"
     "2. Set up the equations from that description (for circuits: KCL/KVL or nodal analysis, signs stated).\n"
     "3. Solve them with run_python (sympy or numpy). Never solve a system by hand.\n"
     "4. Check: substitute the solution back into every equation with run_python, and fix anything that doesn't hold.\n"
@@ -191,6 +192,7 @@ def run(gov: Governor, messages: list[dict], level_choice: str = "auto",
                 yield {"type": "screenshot", "name": shot.name, "ago": screens.ago(shot), "url": url}
                 shot_attached = True
     route = router.route(messages)
+    picture_problem = False
     file_q = file_tools.mentions_files(user_text) and not shot_attached  # the screenshot is already there
     pre_hits: list[Hit] | None = None
     if personal and kb is not None:
@@ -209,10 +211,12 @@ def run(gov: Governor, messages: list[dict], level_choice: str = "auto",
                "domain": "general"}
     elif route.domain == "vision":
         # A problem in a picture (a circuit, an exercise, a graph) is thought through; other pictures are described.
-        solve = bool(router.MATH_WORDS.search(user_text) or SOLVE_WORDS.search(user_text))
-        level = effort.LEVELS["deep" if solve else "normal"]
+        # Not with thinking mode: on a circuit photo it looped "Wait, let me look again..." for 10+ minutes.
+        # Instead a fixed method: write down what the picture shows (the user can correct it), Python does the math.
+        picture_problem = bool(router.MATH_WORDS.search(user_text) or SOLVE_WORDS.search(user_text))
+        level = effort.LEVELS["normal"]
         yield {"type": "decision", "level": level.name, "auto": level_choice == "auto",
-               "reasons": ["a problem in a picture: read it carefully, solve with Python" if solve
+               "reasons": ["a problem in a picture: read it, then solve with Python" if picture_problem
                            else "looking at your picture"], "domain": "vision"}
     elif level_choice == "auto":
         d = effort.detect(user_text, history_len=len(messages))
@@ -274,7 +278,7 @@ def run(gov: Governor, messages: list[dict], level_choice: str = "auto",
             if route.domain in router.SYSTEM_HINTS:
                 msgs = _add_to_system(msgs, router.SYSTEM_HINTS[route.domain])
             picture = router.has_image(messages[-1:]) or shot_attached  # the picture is already here
-            if route.domain == "vision" and level.name == "deep":
+            if picture_problem:
                 msgs = _add_to_system(msgs, PICTURE_PROBLEM_HINT)
             if not picture:
                 msgs = _add_to_system(msgs, file_tools.HINT)

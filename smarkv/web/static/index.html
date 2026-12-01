@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SmarkV</title>
+<link rel="stylesheet" href="/katex/katex.min.css">
+<script src="/katex/katex.min.js" defer></script>
 <script>
   // Theme before first paint: the saved choice, else the computer's setting.
   document.documentElement.dataset.theme = localStorage.getItem("smarkv-theme")
@@ -41,6 +43,8 @@
   [hidden] { display: none !important; }
   :focus-visible { outline: 3px solid var(--hl); outline-offset: 2px; }
   mark { background: var(--hl); color: var(--on-hl); padding: 0 2px; border-radius: 3px; }
+  .math-block { display: block; overflow-x: auto; overflow-y: hidden; padding: 4px 0; text-align: center; }
+  .katex { font-size: 1.08em; }
 
   /* ---------- top bar ---------- */
   .top { border-bottom: 1px solid var(--line); padding: 10px 28px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 28px; }
@@ -587,7 +591,27 @@ function bidi(html) {
   return html.split(/(<[^>]+>)/).map(part => part.startsWith("<") ? part :
     part.replace(/(&quot;)?([A-Za-z][A-Za-z0-9 .,:'’\/-]*[A-Za-z0-9])(&quot;)?/g, "<bdi>$1$2$3</bdi>")).join("");
 }
+// Math ($...$, $$...$$, \(...\), \[...\]) is taken out before the markdown pass and drawn with KaTeX
+// (bundled, works offline). "$5 and $10" stays money: math needs a non-space right inside the $ signs.
+const MATH = /\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)|\$(?=\S)([^$\n]+?)(?<=\S)\$(?!\d)/g;
+function takeMath(src, store) {
+  return src.split(/(```[\s\S]*?```)/).map(part => part.startsWith("```") ? part :
+    part.replace(MATH, (m, dd, sq, rd, d) => { store.push({ tex: dd ?? sq ?? rd ?? d, display: dd != null || sq != null });
+                                               return `\uE000${store.length - 1}\uE001`; })).join("");
+}
+function putMath(html, store) {
+  return html.replace(/\uE000(\d+)\uE001/g, (m, i) => {
+    const { tex, display } = store[+i];
+    if (!window.katex) return esc(display ? `$$${tex}$$` : `$${tex}$`);
+    try { return `<span dir="ltr" class="${display ? "math-block" : "math"}">${katex.renderToString(tex, { displayMode: display, throwOnError: false, output: "html" })}</span>`; }
+    catch { return esc(tex); }
+  });
+}
 function md(src) {
+  const maths = [];
+  return putMath(mdText(takeMath(src, maths)), maths);
+}
+function mdText(src) {
   const parts = esc(src).split(/```/);
   let html = "";
   parts.forEach((part, i) => {

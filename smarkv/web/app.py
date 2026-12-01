@@ -106,6 +106,19 @@ def font(name: str):
     return Response(data, media_type="font/woff2", headers={"Cache-Control": "public, max-age=604800"})
 
 
+@app.get("/katex/{path:path}")
+def katex_file(path: str):
+    """The math renderer (KaTeX, MIT), bundled so formulas show offline."""
+    from fastapi.responses import Response
+    if not re.fullmatch(r"(katex\.min\.(js|css)|fonts/KaTeX_[A-Za-z0-9_-]+\.woff2)", path):
+        raise HTTPException(404, "No such file")
+    f = resources.files("smarkv.web").joinpath("static/katex", path)
+    if not f.is_file():
+        raise HTTPException(404, "No such file")
+    kind = {"js": "text/javascript", "css": "text/css", "woff2": "font/woff2"}[path.rsplit(".", 1)[1]]
+    return Response(f.read_bytes(), media_type=kind, headers={"Cache-Control": "public, max-age=604800"})
+
+
 @app.get("/api/status")
 def status() -> dict:
     s = gov.stats()

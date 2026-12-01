@@ -235,6 +235,6 @@ def test_problem_in_a_picture_is_read_first_then_solved_with_python():
     msgs = [{"role": "user", "content": [{"type": "text", "text": "פתור את המעגל"},
                                          {"type": "image_url", "image_url": {"url": IMG}}]}]
     evs = list(chat.run(gov, msgs))
-    assert evs[0]["level"] == "deep" and sent["thinking"] is True, "thinks"
+    assert evs[0]["level"] == "normal" and sent["thinking"] is False, "no thinking loop: a fixed method instead"
     assert sent["tools"] == ["run_python"], "Python, and no file searching: the picture is already here"
-    assert "write down exactly what it shows" in sent["system"] and "Never solve a system by hand" in sent["system"]
+    assert "What I see in the picture" in sent["system"] and "Never solve a system by hand" in sent["system"]
