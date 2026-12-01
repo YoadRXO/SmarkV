@@ -131,6 +131,17 @@ def run(gov, kb: KnowledgeBase, *, file_ids: list[int] | None = None, data_file:
             yield ev
     if examples < 8:
         raise ValueError(f"Only {examples} training examples: add more (or longer) files and try again.")
+    if not data_file:
+        # One adapter is active at a time: every training on the user's files also includes the verified general
+        # examples (smarkv research teach), so learning the files never undoes what made the model smarter.
+        from smarkv.research import teach
+        general = teach.verified_examples()
+        if general:
+            with (run_dir / "data.jsonl").open("a", encoding="utf-8") as f:
+                for ex in general:
+                    f.write(json.dumps({"messages": ex["messages"]}, ensure_ascii=False) + "\n")
+            examples += len(general)
+            yield {"event": "status", "text": f"Adding {len(general)} verified general examples, so SmarkV stays smart."}
 
     # 2-3. Train on a free GPU. Holding the governor lock keeps chat from loading a model meanwhile.
     with gov.lock:
