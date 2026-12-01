@@ -19,27 +19,28 @@ from pathlib import Path
 from smarkv import net, paths
 from smarkv.engine import runtime
 
-# The base we fine-tune = the model behind `fast-4b` (Qwen3-4B-Instruct-2507), so the trained adapter
-# runs on the GGUF that is already installed. Training uses a pre-quantized 4-bit copy (fits 6GB VRAM).
-BASE_MODEL_ID = "fast-4b"
-BASE_REPO = "unsloth/Qwen3-4B-Instruct-2507-bnb-4bit"
-BASE_REV = "f12db89cd5156e090618dded9b4367f23f8f3b33"
+# The base we fine-tune = the model behind `fast-gemma4` (Gemma 4 E4B, uncensored), so the trained adapter runs
+# on the GGUF that is installed, and what SmarkV learns comes out in Gemma's much better Hebrew (it replaced
+# Qwen3-4B: on SmarkV's Hebrew tasks Qwen3-4B wrote nonsense, e.g. "the meeting was guessed because of the wind").
+# The weights are plain bf16 (16GB): the trainer compresses them to 4-bit while loading, and keeps the 5.6GB of
+# per-layer embeddings plus the unused audio/vision parts in RAM on the CPU, which leaves the 6GB GPU to learn.
+BASE_MODEL_ID = "fast-gemma4"
+BASE_REPO = "llmfan46/gemma-4-E4B-it-ultra-uncensored-heretic"
+BASE_REV = "794492d6512b6e0914792c4e6487f8d7d41ac974"
 BASE_FILES: dict[str, tuple[int, str]] = {
-    "model.safetensors": (2653133894, "f632ab95da1d8f307237094aca7c7dfa9e416b6d2f87bdd8ecda6dadfedb204d"),
-    "added_tokens.json": (707, "c0284b582e14987fbd3d5a2cb2bd139084371ed9acbae488829a1c900833c680"),
-    "chat_template.jinja": (4040, "40c21f34cf67d8c760ef72f8ad3ae5afad514299d4b06e91dd9a8d705af7b541"),
-    "config.json": (2185, "d344b5e322cface882e8ce8f7093db80b3e17552926df51a95338256d699d18e"),
-    "generation_config.json": (237, "1f004e485215f7431b0747a5f8f38576fef7ceb2fcdadc836619105d03ea1a86"),
-    "merges.txt": (1671853, "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5"),
-    "special_tokens_map.json": (614, "b5acd1507cb3a3539e63369cb4a2b675a599cf13afe62282d371518288967797"),
-    "tokenizer.json": (11422654, "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4"),
-    "tokenizer_config.json": (9653, "acf5987d4c4b056ce50b9157705d406acf55b015e70523d718e670a92262607f"),
-    "vocab.json": (2776833, "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"),
+    "model.safetensors": (15992595884, "7aa9c63984dca0aef542466c38a43296e058c6976e4bac2267a2898b86700ea7"),
+    "chat_template.jinja": (16804, "33204f1acb5bd0002713e16a593847f24ceeafe711ed88bda2a352dc996a3373"),
+    "config.json": (5373, "794c3040aa549c76b35dc89ede451de523131b366efb8281256b952368ac0db4"),
+    "generation_config.json": (217, "857bd7826fd84d2522f7bd1d07d9b42bba84b715718984e931bc6d46b01c226c"),
+    "tokenizer_config.json": (2807, "ad917d2dc4d73967d2c18b29566fb074f625aba6f22569eb3b2d2a0b41b2fa15"),
+    "processor_config.json": (1689, "32bdf45d2ad4cc29a0822ddd157a182de76644f0419a6228d151495256e9813c"),
+    "tokenizer.json": (32169780, "a2619fe11b50dbed06ac443c51d757b354d0b62d64baa514404d4e84e6713519"),
 }
-# The converter reads the base model's plain (unquantized) config.
-ORIG_CONFIG = ("https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507/resolve/"
-               "cdbee75f17c01a7cc42f958dc650907174af0554/config.json",
-               727, "5beea1a4a34c62782bfb2f911c606741a3bab8f92d80a118fa053c28af12e8ba")
+QUANTIZE_ON_LOAD = True
+CPU_MODULES = ["model.language_model.embed_tokens_per_layer", "model.audio_tower", "model.vision_tower",
+               "model.embed_audio", "model.embed_vision"]
+# The converter reads the base model's plain config: here the base itself is plain (not pre-quantized).
+ORIG_CONFIG = None
 # llama.cpp source at the same version as the engine: convert_lora_to_gguf.py + conversion/ + gguf-py/
 CONVERTER_SRC = (f"https://github.com/ggml-org/llama.cpp/archive/refs/tags/{runtime.LLAMA_CPP_VERSION}.tar.gz",
                  39964187, "6cecd8a319d2ebc64ec96101254e57ba9d3e5be262ea590e91db26ab388b6997")
@@ -71,7 +72,7 @@ def base_dir() -> Path:
 
 
 def convert_config_dir() -> Path:
-    return root() / "base-config"
+    return base_dir() if ORIG_CONFIG is None else root() / "base-config"
 
 
 def converter_dir() -> Path:
@@ -141,6 +142,8 @@ def setup_base(progress: Callable[[int], None] | None = None) -> None:
                 progress(size)
             continue
         net.download(f"https://huggingface.co/{BASE_REPO}/resolve/{BASE_REV}/{name}", dest, size, sha, progress)
+    if ORIG_CONFIG is None:
+        return  # the base is plain: the converter reads its config directly
     # converter base: the plain config + the tokenizer files
     cfg_dir = convert_config_dir()
     cfg_dir.mkdir(parents=True, exist_ok=True)
@@ -184,6 +187,10 @@ def train(data: Path, out: Path, *, epochs: float = 3.0, lr: float = 2e-4, rank:
     script = Path(__file__).with_name("trainer_script.py")
     cmd = [str(venv_python()), "-u", str(script), "--base", str(base_dir()), "--data", str(data),
            "--out", str(out), "--epochs", str(epochs), "--lr", str(lr), "--rank", str(rank)]
+    if QUANTIZE_ON_LOAD:
+        cmd.append("--quantize")
+    if CPU_MODULES:
+        cmd += ["--cpu-modules", ",".join(CPU_MODULES)]
     log_path = paths.home() / "logs" / "train.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
     env = {**os.environ, "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True", "TOKENIZERS_PARALLELISM": "false",

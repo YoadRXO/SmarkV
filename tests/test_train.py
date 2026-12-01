@@ -9,6 +9,7 @@ from smarkv.engine import chat, launch
 from smarkv.engine.server import LaunchPlan
 from smarkv.kb.store import KnowledgeBase
 from smarkv.train import data as train_data
+from smarkv.train import env
 from smarkv.train import personal
 from smarkv.train import trainer_script
 
@@ -90,6 +91,26 @@ def test_only_answers_are_learned_in_the_inference_format():
     assert tok.decode(ids).endswith("<|im_start|>user\nQ2<|im_end|>\n<|im_start|>assistant\nA2<|im_end|>\n")
 
 
+class GemmaLikeTokenizer(QwenLikeTokenizer):
+    """Gemma 4's format: <|turn>role ... <turn|>, and the model's turn is called "model"."""
+
+    def apply_chat_template(self, msgs, tokenize=False, add_generation_prompt=False):
+        out = "<bos>"
+        for m in msgs:
+            role = "model" if m["role"] == "assistant" else m["role"]
+            out += f"<|turn>{role}\n{m['content']}<turn|>\n"
+        return out + ("<|turn>model\n" if add_generation_prompt else "")
+
+
+def test_end_of_turn_comes_from_each_models_template():
+    assert trainer_script.end_of_turn(QwenLikeTokenizer()) == "<|im_end|>\n"
+    assert trainer_script.end_of_turn(GemmaLikeTokenizer()) == "<turn|>\n"
+    tok = GemmaLikeTokenizer()
+    ids, labels = trainer_script.tokenize(tok, [{"role": "user", "content": "Q"},
+                                                {"role": "assistant", "content": "A"}], 1000)
+    assert tok.decode([t for t in labels if t != -100]) == "A<turn|>\n"
+
+
 def test_examples_without_answers_are_skipped():
     assert trainer_script.tokenize(QwenLikeTokenizer(), [{"role": "user", "content": "Q"}], 100) is None
 
@@ -135,7 +156,7 @@ def test_lora_flag_in_launch_plan():
 
     from smarkv import config
     from smarkv.models import catalog
-    plan = launch.plan_for(catalog.get("fast-4b"), make_hw(), config.Config(), lora=Path("/a.gguf"))
+    plan = launch.plan_for(catalog.get(env.BASE_MODEL_ID), make_hw(), config.Config(), lora=Path("/a.gguf"))
     a = plan.args(1)
     assert a[a.index("--lora") + 1] == "/a.gguf"
     assert "--lora" not in LaunchPlan(model_path=Path("/m")).args(1)
@@ -153,7 +174,7 @@ def test_chat_personal_loads_fast_model_with_adapter():
     from smarkv.models import catalog
     personal.register(_fake_adapter("p1"))
     gov = FakeGov()
-    gov.installed = lambda role: catalog.get("fast-4b")
+    gov.installed = lambda role: catalog.get(env.BASE_MODEL_ID)
     seen = {}
 
     def ensure(model, lora=None):
@@ -161,7 +182,7 @@ def test_chat_personal_loads_fast_model_with_adapter():
         return gov.server
     gov.ensure = ensure
     evs = list(chat.run(gov, [{"role": "user", "content": "hi"}], level_choice="max", personal=True))
-    assert seen == {"model": "fast-4b", "lora": Path(personal.active().file)}
+    assert seen == {"model": env.BASE_MODEL_ID, "lora": Path(personal.active().file)}
     assert evs[0]["reasons"] == ["what SmarkV learned from your files"] and evs[0]["level"] == "normal", "no Max"
     assert any(e["type"] == "model" and e["id"] == "personal" for e in evs)
 
@@ -175,7 +196,7 @@ def test_learned_model_answers_only_questions_about_the_files(monkeypatch):
     from smarkv.models import catalog
     personal.register(_fake_adapter("p1"))
     gov = FakeGov()
-    gov.installed = lambda role: catalog.get("fast-4b")
+    gov.installed = lambda role: catalog.get(env.BASE_MODEL_ID)
     seen = []
     gov.ensure = lambda model, lora=None: (seen.append(lora), gov.server)[1]
     gov.embedder = None  # the search itself is faked below

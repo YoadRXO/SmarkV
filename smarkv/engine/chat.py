@@ -232,9 +232,14 @@ def run(gov: Governor, messages: list[dict], level_choice: str = "auto",
             title = model.title
         server = yield from _load(gov, model, title, lora)
 
-        msgs = _add_to_system(_with_system(messages), _abilities_note(gov))
-        if kb is not None:
-            msgs = _add_to_system(msgs, _files_note(kb))
+        if lora is not None:
+            # What SmarkV learned answers with exactly the instructions it was trained with: the extra notes
+            # (abilities, files) made it answer "please upload a file" instead of using what it learned (measured).
+            msgs = _with_system(messages)
+        else:
+            msgs = _add_to_system(_with_system(messages), _abilities_note(gov))
+            if kb is not None:
+                msgs = _add_to_system(msgs, _files_note(kb))
         if hits:
             msgs = _with_sources(msgs, hits)
         tools = None
