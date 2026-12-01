@@ -52,6 +52,29 @@ SOURCES_PROMPT = (
 )
 
 
+FILES_PROMPT = (
+    "\n\nYou CAN read the user's files once they add them to SmarkV: they are searched before every answer "
+    "and relevant excerpts are shown to you. Files added so far: {names}."
+)
+NO_FILES_PROMPT = (
+    "\n\nThe user hasn't added any files to SmarkV yet. If they ask about their files or documents, don't say "
+    "you can't access files: tell them to click \"📁 Files\" at the top (or drag files into the window). "
+    "SmarkV can read PDF, Word, HTML, text, Markdown and code files, then answer from them, make flashcards "
+    "and quizzes, and train a personal model on them."
+)
+
+
+def _files_note(kb: KnowledgeBase) -> str:
+    try:
+        names = [f.name for f in kb.files()]
+    except Exception:
+        return ""
+    if not names:
+        return NO_FILES_PROMPT
+    shown = ", ".join(names[:30]) + (f" and {len(names) - 30} more" if len(names) > 30 else "")
+    return FILES_PROMPT.format(names=shown)
+
+
 ESCALATE_TOKEN = "[ESCALATE]"
 ESCALATE_HINT = (f"\n\nIf answering well needs multi-step reasoning, real math, or writing code, reply with only "
                  f"{ESCALATE_TOKEN} and nothing else: a stronger model will answer instead.")
@@ -148,6 +171,8 @@ def run(gov: Governor, messages: list[dict], level_choice: str = "auto",
         server = yield from _load(gov, model, title, lora)
 
         msgs = _with_system(messages)
+        if kb is not None:
+            msgs = _add_to_system(msgs, _files_note(kb))
         if hits:
             msgs = _with_sources(msgs, hits)
         tools = None
@@ -166,7 +191,11 @@ def run(gov: Governor, messages: list[dict], level_choice: str = "auto",
                 yield {"type": "escalate", "to": "deep", "text": "This needs more thought: the brain takes over."}
                 model, level = gov.model_for(level)
                 server = yield from _load(gov, model, model.title, None)
-                deep_msgs = _with_sources(_with_system(messages), hits) if hits else _with_system(messages)
+                deep_msgs = _with_system(messages)
+                if kb is not None:
+                    deep_msgs = _add_to_system(deep_msgs, _files_note(kb))
+                if hits:
+                    deep_msgs = _with_sources(deep_msgs, hits)
                 if route.domain in router.SYSTEM_HINTS and model.role == "brain":
                     yield from _stream_tools(server, _add_to_system(deep_msgs, router.SYSTEM_HINTS[route.domain]),
                                              level, [TOOL_SPEC])
