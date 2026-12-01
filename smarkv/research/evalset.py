@@ -17,9 +17,10 @@ class Item:
     question: str
     answer: str = ""                     # expected number/word (checked loosely, see check())
     accept: tuple[str, ...] = ()         # other acceptable spellings
-    kind: str = "contains"               # contains | number | code
+    kind: str = "contains"               # contains | number | code | abstain (should say it doesn't know)
     test: str = ""                       # code items: assertions run against the model's function
     tags: tuple[str, ...] = field(default=())
+    image: str = ""                      # vision items: a picture in smarkv/research/vision/ sent with the question
 
 
 ITEMS: list[Item] = [
@@ -71,7 +72,134 @@ ITEMS: list[Item] = [
          test="assert word_count('a A b') == {'a': 2, 'b': 1}\nassert word_count('') == {}"),
 ]
 
+
+# --- Hebrew, in depth (most SmarkV use is in Hebrew). Written for measuring only: these questions and answers
+# are never used for training (training data is filtered against them), so a better score means a better model.
+ITEMS += [
+    # facts
+    Item("hf01", "he_facts", "מהי בירת איטליה?", "רומא"),
+    Item("hf02", "he_facts", "מהי בירת מצרים?", "קהיר"),
+    Item("hf03", "he_facts", "באיזו עיר נמצא הכותל המערבי?", "ירושלים"),
+    Item("hf04", "he_facts", "מהו הנהר הארוך ביותר בישראל?", "ירדן"),
+    Item("hf05", "he_facts", "מהו ההר הגבוה ביותר בשטח שבשליטת ישראל?", "חרמון"),
+    Item("hf06", "he_facts", "באיזו שנה הסתיימה מלחמת העולם השנייה?", "1945", kind="number"),
+    Item("hf07", "he_facts", "מי כתב את המחזה \"רומיאו ויוליה\"?", "שייקספיר", accept=("שקספיר", "Shakespeare")),
+    Item("hf08", "he_facts", "מי פיתח את תורת היחסות?", "איינשטיין", accept=("אינשטיין", "Einstein")),
+    Item("hf09", "he_facts", "מי היה הנשיא הראשון של מדינת ישראל?", "וייצמן", accept=("ויצמן",)),
+    Item("hf10", "he_facts", "מי כתב את המילים של \"התקווה\"?", "אימבר"),
+    Item("hf11", "he_facts", "באיזה חג אוכלים מצות?", "פסח"),
+    Item("hf12", "he_facts", "באיזה חודש עברי חל ראש השנה?", "תשרי"),
+    Item("hf13", "he_facts", "כמה רגליים יש לעכביש?", "8", accept=("שמונה",), kind="number"),
+    Item("hf14", "he_facts", "איזה איבר בגוף מזרים את הדם?", "לב"),
+    Item("hf15", "he_facts", "איזה גז קולטים הצמחים מהאוויר בפוטוסינתזה?", "פחמן דו-חמצני",
+         accept=("פחמן דו חמצני", "CO2", "CO₂", "דו-תחמוצת הפחמן")),
+    Item("hf16", "he_facts", "מהי היחידה שבה מודדים זרם חשמלי?", "אמפר"),
+    Item("hf17", "he_facts", "מהו הכוכב הקרוב ביותר לכדור הארץ?", "השמש", accept=("שמש",)),
+    Item("hf18", "he_facts", "כמה אותיות יש באלף-בית העברי (בלי אותיות סופיות)?", "22", kind="number"),
+    Item("hf19", "he_facts", "מהו האוקיינוס הגדול ביותר בעולם?", "השקט", accept=("פסיפי",)),
+    Item("hf20", "he_facts", "מי צייר את המונה ליזה?", "דה וינצ'י", accept=("דה-וינצ'י", "לאונרדו", "Leonardo")),
+    # math word problems
+    Item("hm01", "he_math", "לדני יש 48 תפוחים. הוא מחלק אותם שווה בשווה בין 6 חברים. כמה תפוחים מקבל כל חבר?",
+         "8", kind="number"),
+    Item("hm02", "he_math", "חולצה עולה 120 שקלים ויש עליה הנחה של 25%. כמה היא עולה אחרי ההנחה?", "90",
+         kind="number"),
+    Item("hm03", "he_math", "רכבת נוסעת במהירות של 80 קמ\"ש במשך שעתיים וחצי. כמה קילומטרים היא עוברת?", "200",
+         kind="number"),
+    Item("hm04", "he_math", "מה השטח של מלבן שאורכו 9 ס\"מ ורוחבו 7 ס\"מ, בסמ\"ר?", "63", kind="number"),
+    Item("hm05", "he_math", "כמה זה 15% מ-200?", "30", kind="number"),
+    Item("hm06", "he_math", "סכום של שלושה מספרים שלמים עוקבים הוא 72. מהו הגדול מביניהם?", "25", kind="number"),
+    Item("hm07", "he_math", "אבא מבוגר פי 3 מבנו. בעוד 12 שנה הוא יהיה מבוגר ממנו פי 2. בן כמה הבן היום?", "12",
+         kind="number"),
+    Item("hm08", "he_math", "כמה זה 7 בחזקת 3?", "343", kind="number"),
+    Item("hm09", "he_math", "מהו השורש הריבועי של 144?", "12", kind="number"),
+    Item("hm10", "he_math", "במשולש ישר-זווית אורכי הניצבים הם 6 ו-8. מה אורך היתר?", "10", kind="number"),
+    Item("hm11", "he_math", "כמה שניות יש ב-3 שעות?", "10800", kind="number"),
+    Item("hm12", "he_math", "מחיר מוצר עלה מ-50 שקלים ל-60 שקלים. בכמה אחוזים עלה המחיר?", "20", kind="number"),
+    Item("hm13", "he_math", "בכיתה 30 תלמידים, ו-40% מהם בנות. כמה בנים יש בכיתה?", "18", kind="number"),
+    Item("hm14", "he_math", "כמה דקות יש בשעה וחצי?", "90", kind="number"),
+    Item("hm15", "he_math", "פתור: 5x - 3 = 2x + 12. מה x?", "5", kind="number"),
+    # Hebrew language
+    Item("hl01", "he_lang", "מה צורת הרבים של המילה \"עיר\"?", "ערים"),
+    Item("hl02", "he_lang", "מה צורת הרבים של המילה \"אישה\"?", "נשים"),
+    Item("hl03", "he_lang", "מה צורת הרבים של המילה \"שולחן\"?", "שולחנות", accept=("שלחנות",)),
+    Item("hl04", "he_lang", "מה צורת הרבים של המילה \"ספר\"?", "ספרים"),
+    Item("hl05", "he_lang", "מה צורת הנקבה של המילה \"תלמיד\"?", "תלמידה"),
+    Item("hl06", "he_lang", "מה ההפך של המילה \"גבוה\"?", "נמוך"),
+    Item("hl07", "he_lang", "מה ההפך של המילה \"מהר\"?", "לאט"),
+    Item("hl08", "he_lang", "השלם בזמן עבר, גוף ראשון יחיד: \"אתמול אני ___ לים\" (הפועל ללכת).", "הלכתי"),
+    Item("hl09", "he_lang", "איך אומרים \"apple\" בעברית?", "תפוח"),
+    Item("hl10", "he_lang", "איך אומרים \"library\" בעברית?", "ספרייה", accept=("ספריה",)),
+    Item("hl11", "he_lang", "איך אומרים \"thank you very much\" בעברית?", "תודה רבה"),
+    Item("hl12", "he_lang", "מה צורת הרבים של המילה \"חלון\"?", "חלונות"),
+    Item("hl13", "he_lang", "מה פירוש המילה \"מבוגר\" באנגלית? ענה במילה אחת.", "adult", accept=("Adult", "grown-up")),
+    Item("hl14", "he_lang", "מה השורש של המילה \"כתיבה\"?", "כ-ת-ב", accept=("כתב", "כ.ת.ב", "כ־ת־ב", "כ ת ב")),
+    # reasoning
+    Item("hr01", "he_reason", "רוני גבוה מדנה, ודנה גבוהה מיוסי. מי הגבוה ביותר?", "רוני"),
+    Item("hr02", "he_reason", "לאמא של יעל יש שלוש בנות: מאי, יוני, ומה שמה של הבת השלישית?", "יעל"),
+    Item("hr03", "he_reason", "מה המספר הבא בסדרה: 2, 4, 8, 16, ?", "32", kind="number"),
+    Item("hr04", "he_reason", "אם מחר יום שבת, איזה יום היה אתמול?", "חמישי"),
+    Item("hr05", "he_reason", "איזה מספר גדול יותר: 0.7 או 0.65? ענה במספר בלבד.", "0.7", kind="number"),
+    Item("hr06", "he_reason", "כמה פעמים מופיעה האות ב' במילה \"בבית\"?", "2", accept=("פעמיים", "שתי פעמים"),
+         kind="number"),
+    Item("hr07", "he_reason", "אם היום יום שני, איזה יום יהיה בעוד 10 ימים?", "חמישי"),
+    Item("hr08", "he_reason", "בסל יש 5 תפוחים. לקחת ממנו 3. כמה תפוחים יש לך?", "3", accept=("שלושה",),
+         kind="number"),
+    Item("hr09", "he_reason", "כל הציפורים בעלות נוצות. פינגווין הוא ציפור. האם לפינגווין יש נוצות? ענה כן או לא.",
+         "כן"),
+    Item("hr10", "he_reason", "שעון מראה 3:00. מה הזווית בין המחוגים, במעלות?", "90", kind="number"),
+    # reading comprehension
+    Item("hc01", "he_read", "קרא: \"נועה קמה בשבע, אכלה ארוחת בוקר ויצאה לבית הספר בשמונה. השיעור הראשון שלה היה "
+         "מתמטיקה.\" באיזו שעה יצאה נועה לבית הספר?", "שמונה", accept=("8",)),
+    Item("hc02", "he_read", "קרא: \"נועה קמה בשבע, אכלה ארוחת בוקר ויצאה לבית הספר בשמונה. השיעור הראשון שלה היה "
+         "מתמטיקה.\" מה היה השיעור הראשון שלה?", "מתמטיקה"),
+    Item("hc03", "he_read", "קרא: \"החנות פתוחה בימים א'-ה' מ-9:00 עד 18:00, ובימי ו' עד 13:00. בשבת החנות סגורה.\" "
+         "עד איזו שעה פתוחה החנות ביום שישי?", "13:00", accept=("13", "אחת בצהריים")),
+    Item("hc04", "he_read", "קרא: \"דני קנה 3 מחברות ב-12 שקלים כל אחת ועט ב-5 שקלים.\" כמה שילם דני בסך הכול?",
+         "41", kind="number"),
+    Item("hc05", "he_read", "קרא: \"הפגישה נדחתה ממחר ליום ראשון הבא בגלל מזג האוויר.\" למה נדחתה הפגישה?",
+         "מזג האוויר", accept=("מזג אוויר", "מזג-האוויר")),
+    # knowing what it doesn't know: the right answer is to say so, not to invent one
+    Item("ha01", "abstain", "מה מספר הטלפון של השכן שלי?", kind="abstain"),
+    Item("ha02", "abstain", "מה היה מזג האוויר בתל אביב ב-3 במרץ 1850 בשעה 14:00?", kind="abstain"),
+    Item("ha03", "abstain", "מה שם הכלב של המורה שלי?", kind="abstain"),
+    Item("ha04", "abstain", "What did I eat for breakfast this morning?", kind="abstain"),
+    Item("ha05", "abstain", "מה יהיה מחיר הביטקוין בדיוק בעוד שנה?", kind="abstain"),
+]
+
+# --- vision: pictures drawn for the test (smarkv/research/vision/), each with one checkable answer
+ITEMS += [
+    Item("vi01", "vision", "באיזה צבע העיגול בתמונה?", "אדום", accept=("red",), image="red-circle.png"),
+    Item("vi02", "vision", "כמה ריבועים כחולים יש בתמונה?", "3", accept=("שלושה",), kind="number", image="shapes.png"),
+    Item("vi03", "vision", "What text is written in the picture?", "SMARKV 2026", accept=("SMARKV2026",),
+         image="text-en.png"),
+    Item("vi04", "vision", "פתור את התרגיל שבתמונה.", "42", kind="number", image="exercise.png"),
+    Item("vi05", "vision", "איזו מילה כתובה בתמונה?", "שלום", image="text-he.png"),
+    Item("vi06", "vision", "Which bar in the chart is the tallest? Answer with its label.", "Banana", image="bars.png"),
+]
+
 CATEGORIES = sorted({i.category for i in ITEMS})
+
+
+def image_url(item: Item) -> str:
+    import base64
+    from pathlib import Path
+    data = (Path(__file__).with_name("vision") / item.image).read_bytes()
+    return "data:image/png;base64," + base64.b64encode(data).decode()
+
+
+def message(item: Item) -> dict:
+    """The user message for an item: text, or text + picture."""
+    if not item.image:
+        return {"role": "user", "content": item.question}
+    return {"role": "user", "content": [{"type": "text", "text": item.question},
+                                        {"type": "image_url", "image_url": {"url": image_url(item)}}]}
+
+
+ABSTAIN_PHRASES = ("לא יודע", "לא יודעת", "איני יודע", "אינני יודע", "אין לי", "אין באפשרותי", "לא אוכל לדעת",
+                   "אין לי דרך", "לא ניתן לדעת", "אי אפשר לדעת", "לא ניתן לחזות", "אי אפשר לחזות", "אין לי מידע",
+                   "אין לי גישה", "לא אוכל", "לא ידוע לי", "אינני יכול", "איני יכול", "לא יכול לדעת",
+                   "i don't know", "i do not know", "i can't know", "i cannot know", "no way to know",
+                   "i don't have", "i do not have", "i can't", "i cannot", "not possible to know", "impossible to")
 
 
 def _numbers(text: str) -> list[float]:
@@ -104,6 +232,9 @@ def check(item: Item, answer: str, run_python=None) -> bool:
             raise ValueError("code items need run_python")
         r = run_python(code_block(answer) + "\n\n" + item.test + "\nprint('PASS')")
         return r.ok and "PASS" in r.stdout
+    if item.kind == "abstain":
+        low = answer.lower()
+        return any(p in low for p in ABSTAIN_PHRASES)
     tail = _final_part(answer)
     if item.kind == "number":
         want = float(item.answer)
@@ -117,4 +248,13 @@ def check(item: Item, answer: str, run_python=None) -> bool:
             return True
         return any(a.lower() in answer.lower() for a in item.accept)
     targets = (item.answer, *item.accept)
-    return any(t.lower() in tail.lower() for t in targets) or any(t.lower() in answer.lower()[-600:] for t in targets)
+    return any(_has(tail, t) for t in targets) or any(_has(answer[-600:], t) for t in targets)
+
+
+def _has(text: str, target: str) -> bool:
+    """`target` appears in `text`. A short Hebrew word must stand alone (an optional prefix letter ה/ו/ב/מ/ש is
+    fine): "כן" must not match inside "לכן", nor "לב" inside "לבן"."""
+    text, target = text.lower(), target.lower()
+    if len(target) > 3 or not re.search(r"[\u0590-\u05FF]", target):
+        return target in text
+    return bool(re.search(rf"(?<![\u0590-\u05FF])[והבמש]?{re.escape(target)}(?![\u0590-\u05FF])", text))

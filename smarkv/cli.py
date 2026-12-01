@@ -672,6 +672,49 @@ def research_distill(per_topic: int = typer.Option(6, help="Questions per topic 
                   f"[bold]smarkv train use {a['name']} && smarkv research eval --personal[/]")
 
 
+@research_app.command("teach")
+def research_teach(
+    examples: int = typer.Option(300, help="Stop after this many verified examples"),
+    hours: float = typer.Option(None, help="Or stop after this many hours"),
+    train: bool = typer.Option(False, "--train", help="Then train the fast model on all verified examples"),
+    epochs: float = typer.Option(2.0),
+) -> None:
+    """Make the fast model smarter: the brain writes answers to human-checked Hebrew questions (HeQ) and its own
+    topic questions; only answers that pass every check are kept (two answers agree, two strict reviews, Python
+    for math, the human-marked answer for HeQ, clean Hebrew). Resumable. Results in ~/.smarkv/train/general/."""
+    from smarkv.engine.governor import Governor
+    from smarkv.kb.store import KnowledgeBase
+    from smarkv.research import teach
+    from smarkv.train import env, personal
+
+    gov = Governor(idle_unload_s=0)
+    try:
+        for ev in teach.build(gov, target=examples, hours=hours):
+            if ev["event"] == "status":
+                console.print(f"[dim]{ev['text']}[/]")
+            elif ev["event"] == "item":
+                mark = "[green]✓[/]" if ev["ok"] else f"[red]✗[/] [dim]{ev['reason'][:90]}[/]"
+                console.print(f"{ev['n']:4}/{ev['of']} {ev['source']:6} {ev['seconds']:5.0f}s kept {ev['kept']:4} {mark}",
+                              highlight=False)
+            elif ev["event"] == "done":
+                console.print(f"\n[bold]{ev['kept']} verified examples[/] in {ev['file']}. Rejected: "
+                              + ", ".join(f"{k} {v}" for k, v in sorted(ev["reasons"].items(), key=lambda x: -x[1])))
+        if train:
+            kb = KnowledgeBase()
+            try:
+                a = _train_events(personal.run(gov, kb, data_file=teach.home() / "verified.jsonl", epochs=epochs,
+                                               name_prefix="smarter", activate=False))
+            finally:
+                kb.close()
+            console.print(f"[green]✓ {a['name']}[/] (not active). Compare: "
+                          f"[bold]smarkv train use {a['name']} && smarkv research eval --level instant[/]")
+    except (env.TrainerError, ValueError) as e:
+        console.print(f"\n[red]✗ {e}[/]")
+        raise typer.Exit(1) from None
+    finally:
+        gov.shutdown()
+
+
 @research_app.command("history")
 def research_history() -> None:
     """Past benchmark runs, to compare setups."""

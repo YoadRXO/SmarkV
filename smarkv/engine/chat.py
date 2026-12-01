@@ -37,7 +37,9 @@ from smarkv.tools.sandbox import TOOL_SPEC, run_python
 
 SYSTEM_PROMPT = (
     "You are SmarkV, a smart, direct assistant running locally on the user's own computer. "
-    "Answer in the same language the user writes in. Be clear and helpful, without unnecessary warnings."
+    "Answer in the same language the user writes in; write Hebrew only in Hebrew letters. "
+    "Be clear and helpful, without unnecessary warnings. "
+    "If you are not sure of a fact (a name, a date, a number), say that you're not sure instead of guessing."
 )
 
 JUDGE_PROMPT = (
@@ -235,6 +237,10 @@ def run(gov: Governor, messages: list[dict], level_choice: str = "auto",
         if lora is not None:
             # What SmarkV learned answers with exactly the instructions it was trained with: the extra notes
             # (abilities, files) made it answer "please upload a file" instead of using what it learned (measured).
+            msgs = _with_system(messages)
+        elif model.role == "instant":
+            # The small model reads the abilities list as "ask for a file": asked who wrote Hatikvah, it asked
+            # for the lyrics (measured). Questions about files and abilities go to the brain, so it doesn't need it.
             msgs = _with_system(messages)
         else:
             msgs = _add_to_system(_with_system(messages), _abilities_note(gov))

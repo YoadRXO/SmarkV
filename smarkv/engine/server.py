@@ -181,7 +181,8 @@ class LlamaServer:
         d = r.json()
         msg = d["choices"][0]["message"]
         return {"content": msg.get("content") or "", "reasoning": msg.get("reasoning_content") or "",
-                "timings": d.get("timings", {})}
+                "timings": d.get("timings", {}),
+                "cut_off": d["choices"][0].get("finish_reason") == "length"}  # hit max_tokens mid-answer
 
     def stream(self, messages: list[dict], *, thinking: bool, max_tokens: int,
                temperature: float, top_p: float = 0.95, seed: int | None = None,

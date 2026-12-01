@@ -13,7 +13,7 @@ from dataclasses import asdict, dataclass
 
 from smarkv import paths
 from smarkv.engine import chat
-from smarkv.research.evalset import CATEGORIES, ITEMS, Item, check
+from smarkv.research.evalset import CATEGORIES, ITEMS, Item, check, message
 from smarkv.tools.sandbox import run_python
 
 
@@ -38,7 +38,7 @@ def run(gov, level: str = "normal", personal: bool = False, items: list[Item] | 
     for it in items:
         t0 = time.monotonic()
         answer, tps, err = [], 0.0, ""
-        for ev in chat.run(gov, [{"role": "user", "content": it.question}], level, personal=personal):
+        for ev in chat.run(gov, [message(it)], level, personal=personal):
             if ev["type"] == "content":
                 answer.append(ev["text"])
             elif ev["type"] == "stats":

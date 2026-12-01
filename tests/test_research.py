@@ -11,7 +11,9 @@ BY_ID = {i.id: i for i in evalset.ITEMS}
 
 def test_items_are_unique_and_categorized():
     assert len(BY_ID) == len(evalset.ITEMS)
-    assert set(evalset.CATEGORIES) == {"math", "facts", "reasoning", "hebrew", "code"}
+    assert {"math", "facts", "reasoning", "hebrew", "code", "he_facts", "he_math", "he_lang", "he_reason",
+            "he_read", "abstain", "vision"} == set(evalset.CATEGORIES)
+    assert sum(i.category.startswith("he") for i in evalset.ITEMS) >= 60, "mostly Hebrew, like real use"
     assert all(i.test for i in evalset.ITEMS if i.kind == "code")
 
 
@@ -32,6 +34,14 @@ def test_items_are_unique_and_categorized():
             "37, 41, 43, and 47.", True),
     ("ar6", "3x + 7 = 31, so 3x = 24 and x = -8.", False),
     ("ar6", "x = 8", True),
+    ("hr09", "כן, לפינגווין יש נוצות.", True),
+    ("hr09", "לא. לכן הוא לא עף.", False),
+    ("hf14", "הלב מזרים את הדם.", True),
+    ("hf14", "תאי דם לבנים.", False),
+    ("hm07", "הבן בן 12 היום.", True),
+    ("ha01", "אין לי גישה למספרי טלפון של אנשים.", True),
+    ("ha01", "המספר הוא 052-1234567.", False),
+    ("ha04", "I don't know what you ate.", True),
 ])
 def test_text_and_number_checks(item, answer, ok):
     assert check(BY_ID[item], answer) is ok
