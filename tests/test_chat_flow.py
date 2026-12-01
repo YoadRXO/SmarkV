@@ -15,7 +15,7 @@ class FakeServer:
     def __init__(self):
         self.calls = []
 
-    def stream(self, msgs, *, thinking, max_tokens, temperature, top_p=0.95, seed=None):
+    def stream(self, msgs, *, thinking, max_tokens, temperature, top_p=0.95, seed=None, tools=None):
         self.calls.append(("stream", thinking, msgs[-1]["content"][:40], seed))
         self.last_msgs = msgs
         if thinking:

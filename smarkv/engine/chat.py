@@ -92,9 +92,8 @@ def _abilities_note(gov) -> str:
         can.append("listen: the user clicks \"Speak\"")
     if has("tts"):
         can.append("read answers aloud (\"Read answers aloud\" or \"Read it to me\")")
-    return ("\n\nWhat SmarkV (you) can do on this computer: " + "; ".join(can) + ". You can't see the user's screen, "
-            "browse the internet, or open files on the computer by yourself. Only when the user asks about one of these "
-            "things, say in one sentence how to do it with the features above; otherwise don't mention them. "
+    return ("\n\nWhat SmarkV (you) can do on this computer: " + "; ".join(can) + ". With your tools you can also look inside the user's folders, find and open their files, and run Python. "
+            "You can't see the live screen or browse the internet. "
             "When you write Hebrew, write natural, correct Hebrew.")
 
 
@@ -112,7 +111,12 @@ def _files_note(kb: KnowledgeBase) -> str:
 ESCALATE_TOKEN = "[ESCALATE]"
 ESCALATE_HINT = (f"\n\nIf answering well needs multi-step reasoning, real math, or writing code, reply with only "
                  f"{ESCALATE_TOKEN} and nothing else: a stronger model will answer instead.")
-MAX_TOOL_ROUNDS = 4
+MAX_TOOL_ROUNDS = 6  # room to try another way when the first look finds nothing
+AGENT_HINT = (
+    "Before you tell the user you can't do something, or ask them to do it themselves, check whether one of your "
+    "tools can do it, and try. If the first try finds nothing, try another way: other words, another folder, look "
+    "inside the folder, compute it with Python. Only after you've really tried, say briefly what you tried and "
+    "what the user could do. Don't use tools for questions you can answer well yourself.")
 
 
 def _retrieval_query(messages: list[dict]) -> str:
@@ -250,12 +254,14 @@ def run(gov: Governor, messages: list[dict], level_choice: str = "auto",
             msgs = _with_sources(msgs, hits)
         tools = None
         if model.role == "brain" and level.attempts == 1:
+            # The brain always has its tools (Python, the user's folders and files) and decides when to use them:
+            # asked "what's in folder X", it looks instead of answering "I don't have access".
             if route.domain in router.SYSTEM_HINTS:
                 msgs = _add_to_system(msgs, router.SYSTEM_HINTS[route.domain])
-                tools = [TOOL_SPEC]
-            if file_q:
+            if not shot_attached:
                 msgs = _add_to_system(msgs, file_tools.HINT)
-                tools = (tools or []) + file_tools.SPECS
+            msgs = _add_to_system(msgs, AGENT_HINT)
+            tools = [TOOL_SPEC] + ([] if shot_attached else file_tools.SPECS)
         can_escalate = (level_choice == "auto" and not personal and route.domain != "vision"
                         and model.role == "instant" and level.name == "instant")
 
@@ -506,6 +512,19 @@ def _run_tool(call: dict, images_ok: bool = False) -> dict:
         lines = "\n".join(f"{f['path']}  ({f['modified']}, {f['size_kb']} KB)" for f in found)
         return {"output": f"Found (newest first):\n{lines}", "code": "", "ok": True,
                 "label": f"Searched your files for \"{what}\": {len(found)} found"}
+    if call["name"] == "list_folder":
+        r = file_tools.list_folder(str(args.get("folder", "")))
+        if "error" in r:
+            return {"output": r["error"], "code": "", "ok": False, "label": "Couldn't find that folder"}
+        lines = "\n".join(f"{i['name']}  ({i['modified']}" + (f", {i['size_kb']} KB)" if "size_kb" in i else ")")
+                          for i in r["items"])
+        more = f"\n... and {r['more']} more (older)" if r["more"] else ""
+        others = ("\nOther folders with this name: " + ", ".join(r["others"])) if r["others"] else ""
+        name = r["folder"].rstrip("/").split("/")[-1]
+        return {"output": f"Folder {r['folder']} ({len(r['items']) + r['more']} items, folders first, newest first):\n"
+                          f"{lines or '(empty)'}{more}{others}", "code": "", "ok": True,
+                "label": f"Looked inside {name}: {len(r['items']) + r['more']} "
+                         f"{'item' if len(r['items']) + r['more'] == 1 else 'items'}"}
     if call["name"] == "open_file":
         r = file_tools.open_path(str(args.get("path", "")))
         if r["kind"] == "error":

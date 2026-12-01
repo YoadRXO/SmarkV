@@ -43,10 +43,19 @@ OPEN_SPEC = {"type": "function", "function": {
     "parameters": {"type": "object", "properties": {
         "path": {"type": "string", "description": "the full path exactly as find_files returned it"}},
         "required": ["path"]}}}
-SPECS = [FIND_SPEC, OPEN_SPEC]
-HINT = ("You can reach the user's own files with find_files and open_file. When they mention a file, document, "
-        "picture or screenshot of theirs (\"my CV\", \"the PDF in Downloads\", \"my last screenshot\"), find it and "
-        "open it yourself instead of asking them to upload it. Say which file you opened.")
+LIST_SPEC = {"type": "function", "function": {
+    "name": "list_folder",
+    "description": "Look inside a folder on the user's computer: its files and subfolders, newest first. Give a full "
+                   "path, or a folder name like Downloads, Desktop, Documents, Pictures, Screenshots (Hebrew names "
+                   "like הורדות, שולחן העבודה, מסמכים, תמונות work too), or a folder from an earlier result.",
+    "parameters": {"type": "object", "properties": {
+        "folder": {"type": "string", "description": "a full path or a folder name"}},
+        "required": ["folder"]}}}
+SPECS = [FIND_SPEC, OPEN_SPEC, LIST_SPEC]
+HINT = ("You can reach the user's own files and folders with list_folder, find_files and open_file (read-only). When "
+        "they mention a folder, file, document, picture or screenshot of theirs (\"what's in my Downloads\", \"my CV\", "
+        "\"the PDF from yesterday\"), go and look yourself instead of asking them to upload it. Say which file you used.")
+
 
 
 def roots() -> list[Path]:
@@ -246,6 +255,64 @@ def open_path(path: str) -> dict:
         return {"kind": "error", "text": str(e)}
     more = f"\n\n[... the file continues: {len(text) - MAX_TEXT} more characters not shown]" if len(text) > MAX_TEXT else ""
     return {"kind": "text", "text": f"File: {p.name}\n\n{text[:MAX_TEXT]}{more}", "name": p.name}
+
+
+HEBREW_FOLDERS = {"הורדות": "Downloads", "ההורדות": "Downloads", "שולחן העבודה": "Desktop", "שולחן עבודה": "Desktop",
+                  "מסמכים": "Documents", "המסמכים": "Documents", "תמונות": "Pictures", "התמונות": "Pictures",
+                  "צילומי מסך": "Screenshots", "סרטונים": "Videos", "וידאו": "Videos", "מוזיקה": "Music"}
+
+
+def resolve_folder(name: str) -> list[Path]:
+    """Folders matching a full path or a name (English or Hebrew), most likely first."""
+    name = name.strip().strip("/\\").strip()
+    if not name:
+        return []
+    p = Path(name)
+    if p.is_absolute():
+        return [p] if _allowed(p) and p.is_dir() else []
+    want = HEBREW_FOLDERS.get(name, name).lower()
+    found: list[Path] = []
+    for root in roots():
+        for cand in [root / HEBREW_FOLDERS.get(name, name), *(_starts(root, ""))]:
+            try:
+                if cand.is_dir() and cand.name.lower() == want and cand not in found:
+                    found.append(cand)
+            except OSError:
+                continue
+        if not found:  # a subfolder somewhere: look through the index's folders
+            INDEX.ensure()
+            for f in INDEX.entries:
+                for parent in f.parents:
+                    if parent.name.lower() == want and parent not in found and _allowed(parent):
+                        found.append(parent)
+                    if len(found) >= 5:
+                        break
+    return found
+
+
+def list_folder(name: str, limit: int = 60) -> dict:
+    """{"folder", "items": [...], "more", "others"} or {"error"}."""
+    folders = resolve_folder(name)
+    if not folders:
+        return {"error": f"No folder called {name!r} in the user's folders. Try find_files, or a full path."}
+    d = folders[0]
+    entries = []
+    try:
+        for e in d.iterdir():
+            if e.name.startswith(".") or e.name in ("desktop.ini", "Thumbs.db"):
+                continue
+            try:
+                st = e.stat()
+            except OSError:
+                continue
+            entries.append((st.st_mtime, e, st.st_size, e.is_dir()))
+    except OSError as e:
+        return {"error": f"Couldn't open {d}: {e.strerror or e}"}
+    entries.sort(key=lambda x: (not x[3], -x[0]))  # folders first, then newest files
+    items = [{"name": e.name + ("/" if is_dir else ""), "modified": time.strftime("%Y-%m-%d %H:%M", time.localtime(m)),
+              **({} if is_dir else {"size_kb": max(1, size // 1024)})} for m, e, size, is_dir in entries[:limit]]
+    return {"folder": str(d), "items": items, "more": max(0, len(entries) - limit),
+            "others": [str(f) for f in folders[1:4]]}
 
 
 def mentions_files(text: str) -> bool:

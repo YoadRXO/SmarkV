@@ -106,3 +106,50 @@ def test_brain_opens_a_file_it_was_told_about(monkeypatch, tmp_path):
     labels = [e["label"] for e in evs if e["type"] == "tool"]
     assert labels[0].startswith('Searched your files for "lease"') and labels[1] == "Read lease.txt"
     assert "5000 shekels a month" in rounds[2][1]["content"], "the file's text reached the model"
+
+
+def test_list_folder_by_name_in_english_or_hebrew(tmp_path, monkeypatch):
+    from smarkv.tools import files
+    home = tmp_path / "u"
+    (home / "Downloads" / "old").mkdir(parents=True)
+    (home / "Downloads" / "a.pdf").write_bytes(b"%PDF")
+    (home / "Downloads" / "b.txt").write_text("hi")
+    monkeypatch.setattr(files, "roots", lambda: [home])
+    r = files.list_folder("הורדות")
+    assert r["folder"].endswith("Downloads")
+    assert [i["name"] for i in r["items"]][0] == "old/", "folders first"
+    assert {i["name"] for i in r["items"]} == {"old/", "a.pdf", "b.txt"}
+    assert "error" in files.list_folder("/etc"), "only the user's own folders"
+    assert "error" in files.list_folder("nothing-like-this")
+
+
+def test_brain_tries_its_tools_instead_of_saying_no(monkeypatch, tmp_path):
+    """Asked what's in a folder (no file words needed), the brain has the folder tool and uses it."""
+    import json
+
+    from test_chat_flow import FakeGov
+
+    from smarkv.engine import chat
+    from smarkv.models import catalog
+    from smarkv.tools import files
+    home = tmp_path / "u"
+    (home / "Desktop").mkdir(parents=True)
+    (home / "Desktop" / "plan.docx").write_bytes(b"x")
+    monkeypatch.setattr(files, "roots", lambda: [home])
+    gov = FakeGov()
+    gov.installed = lambda role: catalog.get("brain-gemma4") if role == "brain" else None
+    seen = []
+
+    def stream(msgs, *, thinking, max_tokens, temperature, top_p=0.95, seed=None, tools=None):
+        seen.append(([t["function"]["name"] for t in tools or []], msgs))
+        if len(seen) == 1:
+            yield {"type": "tool_call", "id": "a", "name": "list_folder", "arguments": json.dumps({"folder": "Desktop"})}
+        else:
+            yield {"type": "content", "text": "On your desktop: plan.docx"}
+        yield {"type": "timings", "predicted_n": 3, "predicted_per_second": 20.0}
+    gov.server.stream = stream
+    evs = list(chat.run(gov, [{"role": "user", "content": "מה יש על השולחן?"}], level_choice="normal"))
+    assert {"run_python", "list_folder", "find_files", "open_file"} <= set(seen[0][0]), "tools on every question"
+    assert "Before you tell the user you can't" in seen[0][1][0]["content"], "the try-first rule"
+    assert [e["label"] for e in evs if e["type"] == "tool"] == ["Looked inside Desktop: 1 item"]
+    assert "plan.docx" in seen[1][1][-1]["content"], "the listing reached the model"
