@@ -33,7 +33,7 @@ smarkv = "smarkv.cli:app"
 include = ["smarkv*"]
 
 [tool.setuptools.package-data]
-smarkv = ["models/catalog.json", "web/static/*"]
+smarkv = ["models/catalog.json", "web/static/*", "web/static/fonts/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

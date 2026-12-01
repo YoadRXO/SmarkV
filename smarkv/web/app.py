@@ -92,6 +92,18 @@ def index() -> str:
     return resources.files("smarkv.web").joinpath("static/index.html").read_text(encoding="utf-8")
 
 
+FONTS = {"rubik-latin.woff2", "rubik-hebrew.woff2"}  # bundled: the page must work offline
+
+
+@app.get("/fonts/{name}")
+def font(name: str):
+    from fastapi.responses import Response
+    if name not in FONTS:
+        raise HTTPException(404, "No such font")
+    data = resources.files("smarkv.web").joinpath("static/fonts", name).read_bytes()
+    return Response(data, media_type="font/woff2", headers={"Cache-Control": "public, max-age=604800"})
+
+
 @app.get("/api/status")
 def status() -> dict:
     s = gov.stats()

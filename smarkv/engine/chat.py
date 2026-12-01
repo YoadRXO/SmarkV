@@ -58,7 +58,7 @@ FILES_PROMPT = (
 )
 NO_FILES_PROMPT = (
     "\n\nThe user hasn't added any files to SmarkV yet. If they ask about their files or documents, don't say "
-    "you can't access files: tell them to click \"📁 Files\" at the top (or drag files into the window). "
+    "you can't access files: tell them to open \"My files\" at the top of SmarkV (or drag files into the window). "
     "SmarkV can read PDF, Word, HTML, text, Markdown and code files, then answer from them, make flashcards "
     "and quizzes, and train a personal model on them."
 )

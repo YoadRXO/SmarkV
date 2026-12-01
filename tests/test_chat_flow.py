@@ -177,3 +177,29 @@ def test_max_stops_attempts_when_closed_early():
     t0 = time.monotonic()
     gen.close()
     assert time.monotonic() - t0 < 2 and SlowServer.stopped == 2
+
+
+def test_page_works_offline_with_bundled_fonts():
+    from smarkv.web import app as web
+
+    with TestClient(web.app) as client:
+        page = client.get("/").text
+        assert "fonts.googleapis" not in page and "/fonts/rubik-latin.woff2" in page, "no internet needed"
+        r = client.get("/fonts/rubik-hebrew.woff2")
+        assert r.status_code == 200 and r.headers["content-type"] == "font/woff2" and r.content[:4] == b"wOF2"
+        assert client.get("/fonts/..%2Fapp.py").status_code == 404
+        assert client.get("/fonts/OFL.txt").status_code == 404
+
+
+def test_model_hears_about_files():
+    from smarkv.engine.chat import _files_note
+
+    class KB:
+        def __init__(self, names):
+            self.names = names
+
+        def files(self):
+            return [type("F", (), {"name": n})() for n in self.names]
+    assert "My files" in _files_note(KB([])) and "don't say" in _files_note(KB([]))
+    note = _files_note(KB(["bio.pdf", "notes.md"]))
+    assert "bio.pdf, notes.md" in note and "CAN read" in note
