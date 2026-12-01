@@ -17,7 +17,7 @@ class Item:
     question: str
     answer: str = ""                     # expected number/word (checked loosely, see check())
     accept: tuple[str, ...] = ()         # other acceptable spellings
-    kind: str = "contains"               # contains | number | code | abstain (should say it doesn't know)
+    kind: str = "contains"               # contains | number | numbers (all, ±1%) | code | abstain
     test: str = ""                       # code items: assertions run against the model's function
     tags: tuple[str, ...] = field(default=())
     image: str = ""                      # vision items: a picture in smarkv/research/vision/ sent with the question
@@ -175,6 +175,9 @@ ITEMS += [
     Item("vi04", "vision", "פתור את התרגיל שבתמונה.", "42", kind="number", image="exercise.png"),
     Item("vi05", "vision", "איזו מילה כתובה בתמונה?", "שלום", image="text-he.png"),
     Item("vi06", "vision", "Which bar in the chart is the tallest? Answer with its label.", "Banana", image="bars.png"),
+    # nodal analysis: A = 6.947 V, B = 6.632 V (solved with sympy when the picture was drawn)
+    Item("vi07", "vision", "פתור את המעגל: מה המתח בצומת A ומה המתח בצומת B?", "6.947 6.632", kind="numbers",
+         image="circuit.png"),
 ]
 
 CATEGORIES = sorted({i.category for i in ITEMS})
@@ -232,6 +235,9 @@ def check(item: Item, answer: str, run_python=None) -> bool:
             raise ValueError("code items need run_python")
         r = run_python(code_block(answer) + "\n\n" + item.test + "\nprint('PASS')")
         return r.ok and "PASS" in r.stdout
+    if item.kind == "numbers":  # every expected number must appear in the answer, within 1%
+        got = _numbers(re.sub(r"<think>.*?</think>", "", answer, flags=re.S))
+        return all(any(abs(g - float(w)) <= 0.01 * max(1.0, abs(float(w))) for g in got) for w in item.answer.split())
     if item.kind == "abstain":
         low = answer.lower()
         return any(p in low for p in ABSTAIN_PHRASES)

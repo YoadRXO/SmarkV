@@ -42,6 +42,8 @@ def test_items_are_unique_and_categorized():
     ("ha01", "אין לי גישה למספרי טלפון של אנשים.", True),
     ("ha01", "המספר הוא 052-1234567.", False),
     ("ha04", "I don't know what you ate.", True),
+    ("vi07", "V_A ≈ 6.95 V, V_B ≈ 6.63 V", True),
+    ("vi07", "V_A = 6.947 V and V_B = 17.88 V", False),
 ])
 def test_text_and_number_checks(item, answer, ok):
     assert check(BY_ID[item], answer) is ok

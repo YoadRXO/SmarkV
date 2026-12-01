@@ -221,3 +221,20 @@ def test_store_handles_multi_file_models(tmp_path):
     assert store.is_installed(tmp_path, m)
     assert os.path.basename(store._all_files(m)[1][0]) == m.extra_files[0]["file"]
     assert m.revision in store._all_files(m)[1][0], "projector pinned to the same revision"
+
+
+def test_problem_in_a_picture_is_read_first_then_solved_with_python():
+    gov = FakeGov()
+    gov.installed = lambda role: catalog.get("brain-gemma4") if role == "brain" else None
+    sent = {}
+
+    def stream(msgs, *, thinking, tools=None, **kw):
+        sent.update(thinking=thinking, tools=[t["function"]["name"] for t in tools or []], system=msgs[0]["content"])
+        yield {"type": "content", "text": "Vx = 12.35 V"}
+    gov.server.stream = stream
+    msgs = [{"role": "user", "content": [{"type": "text", "text": "פתור את המעגל"},
+                                         {"type": "image_url", "image_url": {"url": IMG}}]}]
+    evs = list(chat.run(gov, msgs))
+    assert evs[0]["level"] == "deep" and sent["thinking"] is True, "thinks"
+    assert sent["tools"] == ["run_python"], "Python, and no file searching: the picture is already here"
+    assert "write down exactly what it shows" in sent["system"] and "Never solve a system by hand" in sent["system"]

@@ -111,6 +111,17 @@ def _files_note(kb: KnowledgeBase) -> str:
 ESCALATE_TOKEN = "[ESCALATE]"
 ESCALATE_HINT = (f"\n\nIf answering well needs multi-step reasoning, real math, or writing code, reply with only "
                  f"{ESCALATE_TOKEN} and nothing else: a stronger model will answer instead.")
+SOLVE_WORDS = re.compile(r"\b(solve|find|calculate|compute|determine|answer)\b|פתור|תפתור|פתרי|תפתרי|חשב|תחשב|מצא|תמצא"
+                         r"|כמה|הוכח|תוכיח|פתרון", re.IGNORECASE)
+PICTURE_PROBLEM_HINT = (
+    "The user's picture contains a problem to solve. Work like this, and show it:\n"
+    "1. Read the picture carefully and write down exactly what it shows before anything else: every element, every "
+    "value with its unit, and how they connect (for a circuit: each component, its value, and the two nodes it sits "
+    "between; the direction of each source). Don't guess: if something is unclear, say what and what you assume.\n"
+    "2. Set up the equations from that description (for circuits: KCL/KVL or nodal analysis, signs stated).\n"
+    "3. Solve them with run_python (sympy or numpy). Never solve a system by hand.\n"
+    "4. Check: substitute the solution back into every equation with run_python, and fix anything that doesn't hold.\n"
+    "5. Give the final answer clearly, with units.")
 TOOL_MARKUP = "<|tool_call>"  # Gemma's raw tool-call text, if it writes one when no tools are offered
 MAX_TOOL_ROUNDS = 6  # room to try another way when the first look finds nothing
 AGENT_HINT = (
@@ -197,9 +208,12 @@ def run(gov: Governor, messages: list[dict], level_choice: str = "auto",
         yield {"type": "decision", "level": level.name, "auto": False, "reasons": ["what SmarkV learned from your files"],
                "domain": "general"}
     elif route.domain == "vision":
-        level = effort.LEVELS["normal"]  # the vision model answers directly
+        # A problem in a picture (a circuit, an exercise, a graph) is thought through; other pictures are described.
+        solve = bool(router.MATH_WORDS.search(user_text) or SOLVE_WORDS.search(user_text))
+        level = effort.LEVELS["deep" if solve else "normal"]
         yield {"type": "decision", "level": level.name, "auto": level_choice == "auto",
-               "reasons": ["image: the vision expert answers"], "domain": "vision"}
+               "reasons": ["a problem in a picture: read it carefully, solve with Python" if solve
+                           else "looking at your picture"], "domain": "vision"}
     elif level_choice == "auto":
         d = effort.detect(user_text, history_len=len(messages))
         if d.level == "instant" and file_q:  # only the brain can find and open the user's files
@@ -259,10 +273,13 @@ def run(gov: Governor, messages: list[dict], level_choice: str = "auto",
             # asked "what's in folder X", it looks instead of answering "I don't have access".
             if route.domain in router.SYSTEM_HINTS:
                 msgs = _add_to_system(msgs, router.SYSTEM_HINTS[route.domain])
-            if not shot_attached:
+            picture = router.has_image(messages[-1:]) or shot_attached  # the picture is already here
+            if route.domain == "vision" and level.name == "deep":
+                msgs = _add_to_system(msgs, PICTURE_PROBLEM_HINT)
+            if not picture:
                 msgs = _add_to_system(msgs, file_tools.HINT)
             msgs = _add_to_system(msgs, AGENT_HINT)
-            tools = [TOOL_SPEC] + ([] if shot_attached else file_tools.SPECS)
+            tools = [TOOL_SPEC] + ([] if picture else file_tools.SPECS)
         can_escalate = (level_choice == "auto" and not personal and route.domain != "vision"
                         and model.role == "instant" and level.name == "instant")
 
