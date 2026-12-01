@@ -218,6 +218,8 @@ def find(name: str = "", kind: str = "any", folder: str = "", limit: int = 12) -
     hits = []
     for p, m in found.items():
         low = p.name.lower().replace("_", " ").replace("-", " ")
+        if words and not all(w in low for w in words):  # or the words name its folder
+            low = low + " " + p.parent.name.lower().replace("_", " ").replace("-", " ")
         if words and not all(w in low for w in words):
             continue
         if fold and fold not in str(p.parent).lower():
@@ -239,7 +241,7 @@ def find(name: str = "", kind: str = "any", folder: str = "", limit: int = 12) -
 
 def open_path(path: str) -> dict:
     """{"kind": "text", "text"} or {"kind": "image", "url", "name"} or {"kind": "error", "text"}."""
-    p = Path(path)
+    p = Path(from_windows(path))
     if not p.is_absolute() or not _allowed(p):
         return {"kind": "error", "text": "That path isn't in the user's own folders. Use a path from find_files."}
     if not p.is_file():
@@ -262,12 +264,22 @@ HEBREW_FOLDERS = {"הורדות": "Downloads", "ההורדות": "Downloads", "�
                   "צילומי מסך": "Screenshots", "סרטונים": "Videos", "וידאו": "Videos", "מוזיקה": "Music"}
 
 
+def from_windows(path: str) -> str:
+    """C:\\Users\\x or C:/Users/x -> /mnt/c/Users/x when SmarkV runs in WSL (models often write Windows paths)."""
+    m = re.match(r"^([A-Za-z]):[\\/](.*)$", path.strip())
+    if m and Path("/mnt/c").is_dir():
+        return f"/mnt/{m.group(1).lower()}/" + m.group(2).replace("\\", "/")
+    return path
+
+
 def resolve_folder(name: str) -> list[Path]:
     """Folders matching a full path or a name (English or Hebrew), most likely first."""
-    name = name.strip().strip("/\\").strip()
-    if not name:
+    name = from_windows(name.strip())
+    if not name.strip("/\\ "):
         return []
     p = Path(name)
+    if not p.is_absolute():
+        name = name.strip("/\\ ")
     if p.is_absolute():
         return [p] if _allowed(p) and p.is_dir() else []
     want = HEBREW_FOLDERS.get(name, name).lower()
@@ -279,7 +291,20 @@ def resolve_folder(name: str) -> list[Path]:
                     found.append(cand)
             except OSError:
                 continue
-        if not found:  # a subfolder somewhere: look through the index's folders
+        if not found:  # a subfolder in the usual places, found live (a folder made a minute ago isn't indexed yet)
+            deadline = time.monotonic() + 3.0
+            for start in [d for d in _starts(root, "")[:-1] if d.name.split()[0] in ("Desktop", "Downloads",
+                                                                                     "Documents", "Pictures")]:
+                base = len(start.parts)
+                for dirpath, dirnames, _ in os.walk(start, onerror=lambda e: None):
+                    if time.monotonic() > deadline:
+                        break
+                    dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS and not d.startswith(".")
+                                   and len(Path(dirpath).parts) - base < 3]
+                    for d in dirnames:
+                        if d.lower() == want:
+                            found.append(Path(dirpath) / d)
+        if not found:  # deeper: look through the index's folders
             INDEX.ensure()
             for f in INDEX.entries:
                 for parent in f.parents:

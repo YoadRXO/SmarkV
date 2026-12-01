@@ -153,3 +153,38 @@ def test_brain_tries_its_tools_instead_of_saying_no(monkeypatch, tmp_path):
     assert "Before you tell the user you can't" in seen[0][1][0]["content"], "the try-first rule"
     assert [e["label"] for e in evs if e["type"] == "tool"] == ["Looked inside Desktop: 1 item"]
     assert "plan.docx" in seen[1][1][-1]["content"], "the listing reached the model"
+
+
+def test_windows_paths_and_new_folders(tmp_path, monkeypatch):
+    from smarkv.tools import files
+    if files.Path("/mnt/c").is_dir():
+        assert files.from_windows(r"C:\Users\yoad\Desktop\x") == "/mnt/c/Users/yoad/Desktop/x"
+        assert files.from_windows("C:/Users/yoad/Desktop") == "/mnt/c/Users/yoad/Desktop"
+    home = tmp_path / "u"
+    (home / "Desktop" / "brand-new").mkdir(parents=True)
+    (home / "Desktop" / "brand-new" / "list.txt").write_text("milk")
+    monkeypatch.setattr(files, "roots", lambda: [home])
+    monkeypatch.setattr(files.INDEX, "entries", {})
+    assert files.list_folder("brand-new")["folder"].endswith("brand-new"), "found live, not only in the index"
+    assert [f["name"] for f in files.find("brand new")] == ["list.txt"], "folder names match too"
+
+
+def test_raw_tool_markup_is_never_shown():
+    from smarkv.engine import chat
+    from smarkv.engine.effort import LEVELS
+
+    class S:
+        def stream(self, msgs, **kw):
+            for piece in ["<|tool", "_call>call:list_folder{folder:x}", "<tool_call|>"]:
+                yield {"type": "content", "text": piece}
+    text = "".join(e["text"] for e in chat._stream_tools(S(), [{"role": "user", "content": "q"}], LEVELS["normal"], [])
+                   if e["type"] == "content")
+    assert "<|tool_call>" not in text and "couldn't finish" in text
+
+    class T:
+        def stream(self, msgs, **kw):
+            for piece in ["<", "b>Bold</b> answer"]:
+                yield {"type": "content", "text": piece}
+    text = "".join(e["text"] for e in chat._stream_tools(T(), [{"role": "user", "content": "q"}], LEVELS["normal"], [])
+                   if e["type"] == "content")
+    assert text == "<b>Bold</b> answer", "text that only starts with < is shown in full"

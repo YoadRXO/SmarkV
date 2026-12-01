@@ -111,6 +111,7 @@ def _files_note(kb: KnowledgeBase) -> str:
 ESCALATE_TOKEN = "[ESCALATE]"
 ESCALATE_HINT = (f"\n\nIf answering well needs multi-step reasoning, real math, or writing code, reply with only "
                  f"{ESCALATE_TOKEN} and nothing else: a stronger model will answer instead.")
+TOOL_MARKUP = "<|tool_call>"  # Gemma's raw tool-call text, if it writes one when no tools are offered
 MAX_TOOL_ROUNDS = 6  # room to try another way when the first look finds nothing
 AGENT_HINT = (
     "Before you tell the user you can't do something, or ask them to do it themselves, check whether one of your "
@@ -453,6 +454,9 @@ def _stream_tools(server, msgs, level, tools, images_ok: bool = False) -> Iterat
     for rnd in range(MAX_TOOL_ROUNDS + 1):
         content, calls = [], []
         offer = tools if rnd < MAX_TOOL_ROUNDS else None  # last round: answer with what you have
+        if offer is None and rnd:
+            msgs.append({"role": "user", "content": "(No more tool use now: answer with what you found so far, and "
+                                                    "say briefly what you tried if you didn't find it.)"})
         for ev in server.stream(msgs, thinking=level.thinking, max_tokens=level.max_tokens,
                                 temperature=level.temperature, tools=offer):
             if ev["type"] == "timings":
@@ -464,7 +468,16 @@ def _stream_tools(server, msgs, level, tools, images_ok: bool = False) -> Iterat
                 count += 1
                 if ev["type"] == "content":
                     content.append(ev["text"])
+                    so_far = "".join(content).lstrip()
+                    # A reply that starts like tool-call markup ("<|tool_call>call:...") is held back, never shown
+                    if TOOL_MARKUP.startswith(so_far[:len(TOOL_MARKUP)]) or so_far.startswith(TOOL_MARKUP):
+                        continue
+                    held = "".join(content)[:-len(ev["text"])]
+                    if held and TOOL_MARKUP.startswith(held.lstrip()[:len(TOOL_MARKUP)]):
+                        yield {"type": "content", "text": held}  # it wasn't markup after all
                 yield ev
+        if "".join(content).lstrip().startswith(TOOL_MARKUP) and not calls:
+            yield {"type": "content", "text": "I couldn't finish checking this. Ask again, or tell me where to look."}
         if not calls:
             break
         ids = [c["id"] or f"call_{rnd}_{i}" for i, c in enumerate(calls)]
