@@ -786,7 +786,7 @@ async function send(textOverride) {
             break;
           case "tool":
             if (ev.name === "run_python")
-              ui.tools.insertAdjacentHTML("beforeend", `<details class="fold"><summary>${ev.ok ? "Checked by running Python ✓" : "Ran Python: it failed, trying again"}</summary>
+              ui.tools.insertAdjacentHTML("beforeend", `<details class="fold"><summary>${esc(ev.summary || (ev.ok ? "Checked by running Python ✓" : "Ran Python: it failed, trying again"))}</summary>
                 <pre><code>${esc(ev.code)}</code></pre><pre><code>${esc(ev.output)}</code></pre></details>`);
             else  // the user's files: say plainly what was searched or opened, details on demand
               ui.tools.insertAdjacentHTML("beforeend", `<details class="fold"><summary dir="auto">${esc(ev.label || ev.name)}</summary>

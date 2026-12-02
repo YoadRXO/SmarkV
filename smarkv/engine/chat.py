@@ -31,6 +31,7 @@ from smarkv.engine.server import ServerError
 from smarkv.kb import index as kb_index
 from smarkv.kb.store import Hit, KnowledgeBase
 from smarkv.media import images, video
+from smarkv.tools import claims
 from smarkv.tools import files as file_tools
 from smarkv.tools import screens
 from smarkv.tools.sandbox import TOOL_SPEC, run_python
@@ -129,7 +130,15 @@ AGENT_HINT = (
     "Before you tell the user you can't do something, or ask them to do it themselves, check whether one of your "
     "tools can do it, and try. If the first try finds nothing, try another way: other words, another folder, look "
     "inside the folder, compute it with Python. Only after you've really tried, say briefly what you tried and "
-    "what the user could do. Don't use tools for questions you can answer well yourself.")
+    "what the user could do. Don't use tools for questions you can answer well yourself. "
+    "Never write what a program prints yourself: to show a program's output, run it with run_python and quote "
+    "only what it really printed.")
+
+
+def _ran_code_before(messages: list[dict]) -> bool:
+    """A follow-up in a conversation about code ("fix it", "run it again") stays with the brain, which can run it."""
+    earlier = [router.text_of(m["content"]) for m in messages[:-1][-4:]]
+    return any("```" in t or router.route([{"role": "user", "content": t}]).domain in ("math", "code") for t in earlier)
 
 
 def _retrieval_query(messages: list[dict]) -> str:
@@ -166,6 +175,59 @@ def _stats(timings: dict, wall: float, tokens: int) -> dict:
 
 def run(gov: Governor, messages: list[dict], level_choice: str = "auto",
         kb: KnowledgeBase | None = None, personal: bool = False) -> Iterator[dict]:
+    """One chat turn. If the answer claims to have run Python but nothing was run (a model without the tool, or
+    one that didn't call it), the code is run here for real and the real output is shown: never made-up results."""
+    answer: list[str] = []
+    ran_python = False
+    held_stats: list[dict] = []
+    inner = _run(gov, messages, level_choice, kb, personal)
+    try:
+        for ev in inner:
+            kind = ev["type"]
+            if kind == "escalate":
+                answer = []
+            elif kind == "content":
+                answer.append(ev["text"])
+            elif kind == "tool" and ev.get("name") == "run_python":
+                ran_python = True
+            elif kind == "stats":  # the real-run check comes before the closing stats
+                held_stats.append(ev)
+                continue
+            yield ev
+    finally:
+        inner.close()
+    if not ran_python:
+        yield from _check_claimed_run("".join(answer))
+    yield from held_stats
+
+
+def _check_claimed_run(answer: str) -> Iterator[dict]:
+    claim = claims.find(answer)
+    if claim is None:
+        return
+    yield {"type": "status", "text": "The answer says it ran Python: running it for real..."}
+    code = claim.code
+    r = run_python(code)
+    if not r.ok and claim.all_code != claim.code and "NameError" in r.stderr:
+        code = claim.all_code  # the program was split over several blocks
+        r = run_python(code)
+    yield {"type": "tool", "name": "run_python", "code": code, "output": r.for_model()[:4000], "ok": r.ok,
+           "label": "SmarkV ran the answer's code for real",
+           "summary": "Ran the code from this answer for real ✓" if r.ok else "Ran the code from this answer: it failed"}
+    real = r.for_model()
+    if not r.ok:
+        yield {"type": "content", "text": "\n\n---\n⚠️ **Running this code for real failed** - the output written above "
+                                          f"was not real:\n```\n{real[:1500]}\n```\n"}
+        return
+    wrong = claims.missing(claim.claimed, r.stdout)
+    if wrong:
+        yield {"type": "content", "text": "\n\n---\n⚠️ **Running this code for real prints something else** - the "
+                                          f"output written above was not real. It actually prints:\n```\n{real[:1500]}\n```\n"
+                                          "Not in the real output: " + "; ".join(f"`{w.strip()}`" for w in wrong[:5]) + "\n"}
+
+
+def _run(gov: Governor, messages: list[dict], level_choice: str, kb: KnowledgeBase | None,
+         personal: bool) -> Iterator[dict]:
     user_text = next((router.text_of(m["content"]) for m in reversed(messages) if m["role"] == "user"), "")
     image_prompt = images.wants_image(user_text)
     if image_prompt:
@@ -222,6 +284,9 @@ def run(gov: Governor, messages: list[dict], level_choice: str = "auto",
         d = effort.detect(user_text, history_len=len(messages))
         if d.level == "instant" and file_q:  # only the brain can find and open the user's files
             d = effort.Decision("normal", d.score, ["about your files: the main brain can open them"])
+        elif d.level == "instant" and (route.domain in ("math", "code") or _ran_code_before(messages)):
+            # Only the brain can run Python: the fast model wrote "Run output: ..." it made up (measured).
+            d = effort.Decision("normal", d.score, ["math or code: the main brain can run Python"])
         level = effort.LEVELS[d.level]
         yield {"type": "decision", "level": d.level, "auto": True, "reasons": d.reasons, "domain": route.domain}
     else:
@@ -301,9 +366,12 @@ def run(gov: Governor, messages: list[dict], level_choice: str = "auto",
                     deep_msgs = _add_to_system(deep_msgs, _files_note(kb))
                 if hits:
                     deep_msgs = _with_sources(deep_msgs, hits)
-                if route.domain in router.SYSTEM_HINTS and model.role == "brain":
-                    yield from _stream_tools(server, _add_to_system(deep_msgs, router.SYSTEM_HINTS[route.domain]),
-                                             level, [TOOL_SPEC])
+                if model.role == "brain":  # the brain always has its tools, as in the normal path
+                    if route.domain in router.SYSTEM_HINTS:
+                        deep_msgs = _add_to_system(deep_msgs, router.SYSTEM_HINTS[route.domain])
+                    deep_msgs = _add_to_system(_add_to_system(deep_msgs, file_tools.HINT), AGENT_HINT)
+                    yield from _stream_tools(server, deep_msgs, level, [TOOL_SPEC] + file_tools.SPECS,
+                                             images_ok=_sees_images(model))
                 else:
                     yield from _stream(server, deep_msgs, level)
         elif tools:
