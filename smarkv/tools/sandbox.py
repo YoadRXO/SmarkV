@@ -147,9 +147,18 @@ TOOL_SPEC = {
     "function": {
         "name": "run_python",
         "description": ("Run a short Python 3 program and get what it prints. Use it to compute or check "
-                        "math (numpy and sympy are available) and to test code. No internet, no files outside "
-                        "a temporary folder, 15 second limit. Always print() the results you need."),
-        "parameters": {"type": "object", "properties": {"code": {"type": "string", "description": "Python source"}},
+                        "math (numpy and sympy are available) and to test code. Only the standard library, numpy and "
+                        "sympy: no torch, pandas or other packages. To run a file of the user's (its tests under "
+                        "`if __name__ == \"__main__\"`), give its path; other files of their project can't be "
+                        "imported. No internet, no files outside a temporary folder, 15 second limit. "
+                        "Always print() the results you need. Reasoning goes in your answer, not in code comments."),
+        "parameters": {"type": "object", "properties": {
+            "code": {"type": "string", "description": "Python source. With path: extra code run AFTER the whole file "
+                                                      "(usually leave it empty; it can't fix the file: change the file "
+                                                      "with edit_file)"},
+            "path": {"type": "string", "description": "optional: run a Python file of the user's (full path) as the "
+                                                      "main program, in the same sandbox, e.g. to run its tests after "
+                                                      "you edited it. The file's current text is used."}},
                        "required": ["code"]},
     },
 }

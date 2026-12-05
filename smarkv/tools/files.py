@@ -1,6 +1,7 @@
-"""Files on the user's own computer, as tools the brain can call: find a file by name, then open it.
+"""Files on the user's own computer, as tools the brain can call: find a file by name, open it, and (when asked)
+write or edit a text file such as code.
 
-Read-only, and only inside the user's own folders (their Windows user folder seen from WSL, and the Linux home).
+Only inside the user's own folders (their Windows user folder seen from WSL, and the Linux home).
 Documents come back as text; a picture comes back as an image the brain looks at (it has a vision encoder).
 Nothing leaves the computer.
 """
@@ -51,8 +52,31 @@ LIST_SPEC = {"type": "function", "function": {
     "parameters": {"type": "object", "properties": {
         "folder": {"type": "string", "description": "a full path or a folder name"}},
         "required": ["folder"]}}}
-SPECS = [FIND_SPEC, OPEN_SPEC, LIST_SPEC]
-HINT = ("You can reach the user's own files and folders with list_folder, find_files and open_file (read-only). When "
+WRITE_SPEC = {"type": "function", "function": {
+    "name": "write_file",
+    "description": "Create a text file (code, notes, data...) in the user's own folders, e.g. a Python script they "
+                   "asked you to write. Only when the user asked you to save or create a file. An existing file is "
+                   "replaced only with overwrite=true (a backup copy is kept).",
+    "parameters": {"type": "object", "properties": {
+        "path": {"type": "string", "description": "full path of the file, e.g. /home/user/project/main.py or "
+                                                  "C:\\Users\\name\\Desktop\\script.py"},
+        "content": {"type": "string", "description": "the whole text of the file"},
+        "overwrite": {"type": "boolean", "description": "replace the file if it exists (only if the user asked)"}},
+        "required": ["path", "content"]}}}
+EDIT_SPEC = {"type": "function", "function": {
+    "name": "edit_file",
+    "description": "Change part of a text file in the user's folders (fix a bug, change a function): `old` must be "
+                   "copied exactly from the file (open_file it first) and appear in it once; it is replaced by `new`. "
+                   "A backup copy is kept. Only when the user asked you to change the file.",
+    "parameters": {"type": "object", "properties": {
+        "path": {"type": "string", "description": "the full path of the file"},
+        "old": {"type": "string", "description": "the exact text to replace"},
+        "new": {"type": "string", "description": "the text to put instead"}},
+        "required": ["path", "old", "new"]}}}
+SPECS = [FIND_SPEC, OPEN_SPEC, LIST_SPEC, WRITE_SPEC, EDIT_SPEC]
+MAX_WRITE = 2_000_000
+HINT = ("You can reach the user's own files and folders with list_folder, find_files and open_file, and, when they "
+        "ask you to save, create or change a file (e.g. code), with write_file and edit_file. When "
         "they mention a folder, file, document, picture or screenshot of theirs (\"what's in my Downloads\", \"my CV\", "
         "\"the PDF from yesterday\"), go and look yourself instead of asking them to upload it. Say which file you used.")
 
@@ -352,3 +376,87 @@ _MENTIONS = re.compile(
     r"הסיכום שלי|המחברת|העבודה שלי|\.pdf|\.docx|\.png|\.jpg",
     re.IGNORECASE,
 )
+
+
+def backups_dir() -> Path:
+    return paths.home() / "backups"
+
+
+def _backup(p: Path) -> Path:
+    d = backups_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    b = d / f"{time.strftime('%Y%m%d-%H%M%S')}-{p.name}"
+    n = 1
+    while b.exists():
+        b, n = d / f"{time.strftime('%Y%m%d-%H%M%S')}-{n}-{p.name}", n + 1
+    b.write_bytes(p.read_bytes())
+    return b
+
+
+def _writable(path: str) -> tuple[Path | None, str]:
+    p = Path(from_windows(path)).expanduser()
+    if not p.is_absolute():
+        return None, "Give a full path (e.g. /home/<user>/project/file.py or C:\\Users\\<name>\\Desktop\\file.py)."
+    if not _allowed(p) or paths.home().resolve() in p.resolve().parents:
+        return None, "That path isn't in the user's own folders: files can only be written there."
+    if any(part in (".git",) for part in p.parts):
+        return None, "Files inside .git are not changed."
+    return p, ""
+
+
+def read_python(path: str) -> dict:
+    """{"ok", "text"}: the exact text of one of the user's Python files, to run it in the sandbox."""
+    p = Path(from_windows(path)).expanduser()
+    if not p.is_absolute() or not _allowed(p):
+        return {"ok": False, "text": "That path isn't in the user's own folders."}
+    if p.suffix.lower() != ".py" or not p.is_file():
+        return {"ok": False, "text": f"No Python file at {path}."}
+    try:
+        return {"ok": True, "text": p.read_text(encoding="utf-8"), "name": p.name}
+    except (OSError, UnicodeDecodeError) as e:
+        return {"ok": False, "text": f"Couldn't read {p}: {e}"}
+
+
+def write_file(path: str, content: str, overwrite: bool = False) -> dict:
+    """{"ok", "text"}: create a text file (or replace one, keeping a backup)."""
+    p, err = _writable(path)
+    if p is None:
+        return {"ok": False, "text": err}
+    if len(content) > MAX_WRITE:
+        return {"ok": False, "text": "That's too much text for one file."}
+    if p.is_dir():
+        return {"ok": False, "text": f"{p} is a folder. Give a file name inside it."}
+    backup = None
+    if p.exists():
+        if not overwrite:
+            return {"ok": False, "text": f"{p} already exists. Use edit_file to change part of it, or overwrite=true "
+                                         "only if the user asked to replace it."}
+        backup = _backup(p)
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content, encoding="utf-8")
+    except OSError as e:
+        return {"ok": False, "text": f"Couldn't write {p}: {e}"}
+    note = f" (the old version is saved as {backup})" if backup else ""
+    return {"ok": True, "text": f"Saved {p} ({len(content.splitlines())} lines){note}.", "path": str(p)}
+
+
+def edit_file(path: str, old: str, new: str) -> dict:
+    """{"ok", "text"}: replace one exact piece of a text file, keeping a backup."""
+    p, err = _writable(path)
+    if p is None:
+        return {"ok": False, "text": err}
+    if not p.is_file():
+        return {"ok": False, "text": f"No such file: {p}."}
+    try:
+        text = p.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        return {"ok": False, "text": f"Couldn't read {p} as text: {e}"}
+    n = text.count(old) if old else 0
+    if n != 1:
+        return {"ok": False, "text": ("The text to replace isn't in the file" if n == 0 else
+                                      f"The text to replace appears {n} times") +
+                ": open_file it and copy a longer, exact, unique piece."}
+    backup = _backup(p)
+    p.write_text(text.replace(old, new, 1), encoding="utf-8")
+    return {"ok": True, "text": f"Changed {p} (the old version is saved as {backup}).", "path": str(p)}

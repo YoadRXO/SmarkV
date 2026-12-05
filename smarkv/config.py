@@ -27,6 +27,8 @@ class Config:
     idle_unload_minutes: int = 10
     # Port for the web app.
     port: int = 8800
+    # Keep a log of every chat (and of the ones with problems) in ~/.smarkv/logs. Never sent anywhere.
+    chat_logs: bool = True
 
     @property
     def models_path(self) -> Path:
@@ -34,7 +36,16 @@ class Config:
 
 
 FIELD_TYPES = {f.name: f.type for f in fields(Config)}
-_CASTS = {"float": float, "int": int, "str": str}
+def _bool(v: str) -> bool:
+    if str(v).strip().lower() in ("1", "true", "yes", "on"):
+        return True
+    if str(v).strip().lower() in ("0", "false", "no", "off"):
+        return False
+    raise ValueError(v)
+
+
+_bool.__name__ = "true/false"
+_CASTS = {"float": float, "int": int, "str": str, "bool": _bool}
 
 
 def load() -> Config:

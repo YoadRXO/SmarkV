@@ -22,6 +22,7 @@ import queue
 import re
 import threading
 import time
+from pathlib import Path
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor, wait
 
@@ -33,6 +34,8 @@ from smarkv.kb.store import Hit, KnowledgeBase
 from smarkv.media import images, video
 from smarkv.tools import claims
 from smarkv.tools import files as file_tools
+from smarkv.engine import loops
+from smarkv.tools import mcp
 from smarkv.tools import screens
 from smarkv.tools.sandbox import TOOL_SPEC, run_python
 
@@ -126,6 +129,7 @@ PICTURE_PROBLEM_HINT = (
     "5. Give the final answer clearly, with units.")
 TOOL_MARKUP = "<|tool_call>"  # Gemma's raw tool-call text, if it writes one when no tools are offered
 MAX_TOOL_ROUNDS = 6  # room to try another way when the first look finds nothing
+MAX_TOOL_ROUNDS_CODE = 30  # fixing code: run, edit, run again... (6 ran out before the first edit; 15 after 3 of 6 bugs)
 AGENT_HINT = (
     "Before you tell the user you can't do something, or ask them to do it themselves, check whether one of your "
     "tools can do it, and try. If the first try finds nothing, try another way: other words, another folder, look "
@@ -177,6 +181,23 @@ def run(gov: Governor, messages: list[dict], level_choice: str = "auto",
         kb: KnowledgeBase | None = None, personal: bool = False) -> Iterator[dict]:
     """One chat turn. If the answer claims to have run Python but nothing was run (a model without the tool, or
     one that didn't call it), the code is run here for real and the real output is shown: never made-up results."""
+    from smarkv.engine import chatlog
+
+    log = chatlog.Recorder(messages, level_choice, personal)
+    crash: BaseException | None = None
+    try:
+        for ev in _run_checked(gov, messages, level_choice, kb, personal):
+            log.observe(ev)
+            yield ev
+    except BaseException as e:  # logged, then raised as before (GeneratorExit: the user left)
+        crash = e
+        raise
+    finally:
+        log.finish(crash)
+
+
+def _run_checked(gov: Governor, messages: list[dict], level_choice: str, kb: KnowledgeBase | None,
+                 personal: bool) -> Iterator[dict]:
     answer: list[str] = []
     ran_python = False
     held_stats: list[dict] = []
@@ -349,6 +370,7 @@ def _run(gov: Governor, messages: list[dict], level_choice: str, kb: KnowledgeBa
                 msgs = _add_to_system(msgs, file_tools.HINT)
             msgs = _add_to_system(msgs, AGENT_HINT)
             tools = [TOOL_SPEC] + ([] if picture else file_tools.SPECS)
+            msgs, tools = (yield from _with_mcp(msgs, tools))
         can_escalate = (level_choice == "auto" and not personal and route.domain != "vision"
                         and model.role == "instant" and level.name == "instant")
 
@@ -370,12 +392,14 @@ def _run(gov: Governor, messages: list[dict], level_choice: str, kb: KnowledgeBa
                     if route.domain in router.SYSTEM_HINTS:
                         deep_msgs = _add_to_system(deep_msgs, router.SYSTEM_HINTS[route.domain])
                     deep_msgs = _add_to_system(_add_to_system(deep_msgs, file_tools.HINT), AGENT_HINT)
-                    yield from _stream_tools(server, deep_msgs, level, [TOOL_SPEC] + file_tools.SPECS,
-                                             images_ok=_sees_images(model))
+                    deep_msgs, deep_tools = (yield from _with_mcp(deep_msgs, [TOOL_SPEC] + file_tools.SPECS))
+                    yield from _stream_tools(server, deep_msgs, level, deep_tools, images_ok=_sees_images(model),
+                                             rounds=MAX_TOOL_ROUNDS_CODE if route.domain == "code" else MAX_TOOL_ROUNDS)
                 else:
                     yield from _stream(server, deep_msgs, level)
         elif tools:
-            yield from _stream_tools(server, msgs, level, tools, images_ok=_sees_images(model))
+            yield from _stream_tools(server, msgs, level, tools, images_ok=_sees_images(model),
+                                     rounds=MAX_TOOL_ROUNDS_CODE if route.domain == "code" else MAX_TOOL_ROUNDS)
         else:
             yield from _stream(server, msgs, level)
     except (GovernorError, ServerError) as e:
@@ -502,13 +526,17 @@ def _stream(server, msgs, level, watch_escalate: bool = False):
     count, timings = 0, {}
     held: list[dict] = []
     deciding = watch_escalate
-    stream = server.stream(msgs, thinking=level.thinking, max_tokens=level.max_tokens, temperature=level.temperature)
+    stream = loops.guarded(server, msgs, thinking=level.thinking, max_tokens=level.max_tokens,
+                           temperature=level.temperature)
     try:
         for ev in stream:
             if ev["type"] == "timings":
                 timings = ev
                 continue
             if ev["type"] == "tool_call":
+                continue
+            if ev["type"] == "loop":
+                yield _loop_status(ev)
                 continue
             count += 1
             if deciding:
@@ -534,20 +562,56 @@ def _sees_images(model) -> bool:
     return any("mmproj" in f["file"] for f in model.extra_files)
 
 
-def _stream_tools(server, msgs, level, tools, images_ok: bool = False) -> Iterator[dict]:
+def _with_mcp(msgs, tools):
+    """Connect to the user's MCP servers (started once, then kept running) and offer their tools too."""
+    m = mcp.manager()
+    try:
+        specs = m.specs()
+    except Exception as e:  # MCP trouble must never block the answer
+        yield {"type": "status", "text": f"Couldn't connect to the MCP servers ({e})."}
+        return msgs, tools
+    failed = [s for s in m.servers.values() if s.error and s.transport is None]
+    for s in failed:
+        if not getattr(s, "_reported", False):
+            s._reported = True
+            yield {"type": "status", "text": f"The MCP server {s.name} didn't start: {s.error[:150]}"}
+    if not specs:
+        return msgs, tools
+    return _add_to_system(msgs, m.hint()), tools + specs
+
+
+def _stream_tools(server, msgs, level, tools, images_ok: bool = False,
+                  rounds: int = MAX_TOOL_ROUNDS) -> Iterator[dict]:
     """Stream an answer, running the model's tool calls (sandboxed Python, the user's files) between rounds."""
     t0 = time.monotonic()
     msgs = list(msgs)
     count, timings_n = 0, 0
     last_timings: dict = {}
-    for rnd in range(MAX_TOOL_ROUNDS + 1):
+    stuck = False
+    actions = loops.ActionGuard()
+    edited: set[str] = set()  # Python files changed in this answer: run by SmarkV before it ends
+    originals: dict[str, str] = {}  # their text before the first change: are the tests still all there?
+    continues = 0
+    runs: dict = {}  # file path -> (its text, output) the last time it was run: notices "ran it again, unchanged"
+    for rnd in range(rounds + 1):
         content, calls = [], []
-        offer = tools if rnd < MAX_TOOL_ROUNDS else None  # last round: answer with what you have
+        offer = tools if rnd < rounds and not actions.give_up else None  # last round: answer with what you have
+        if offer and stuck:
+            # It ran the same unchanged file again: this round it can only open and change files (measured: notes
+            # alone didn't stop it re-running the file 14 times without editing).
+            offer = [t for t in tools if t["function"]["name"] in EDIT_TOOLS] or offer
+        stuck = False
         if offer is None and rnd:
             msgs.append({"role": "user", "content": "(No more tool use now: answer with what you found so far, and "
-                                                    "say briefly what you tried if you didn't find it.)"})
-        for ev in server.stream(msgs, thinking=level.thinking, max_tokens=level.max_tokens,
+                                                    "say briefly what you tried if you didn't find it. If you were "
+                                                    "changing a file, say exactly what you changed and what still "
+                                                    "fails.)"})
+        msgs = _compact(msgs)
+        for ev in loops.guarded(server, msgs, thinking=level.thinking, max_tokens=level.max_tokens,
                                 temperature=level.temperature, tools=offer):
+            if ev["type"] == "loop":
+                yield _loop_status(ev)
+                continue
             if ev["type"] == "timings":
                 last_timings = ev
                 timings_n += ev.get("predicted_n", 0) or 0
@@ -568,6 +632,26 @@ def _stream_tools(server, msgs, level, tools, images_ok: bool = False) -> Iterat
         if "".join(content).lstrip().startswith(TOOL_MARKUP) and not calls:
             yield {"type": "content", "text": "I couldn't finish checking this. Ask again, or tell me where to look."}
         if not calls:
+            # Edited a Python file? SmarkV runs it itself: still failing -> the real error goes back and the brain
+            # keeps fixing (measured: it stopped after 4 of 6 fixes and said "the code now passes").
+            if edited:
+                failing = [(name, err) for name, ok, err in _check_edited(edited, originals) if not ok]
+                if failing and rnd < rounds and continues < MAX_FIX_CONTINUES:
+                    continues += 1
+                    names = ", ".join(n for n, _ in failing)
+                    yield {"type": "status", "text": f"SmarkV ran {names} after the changes: it still fails. "
+                                                     "Continuing to fix it."}
+                    yield {"type": "content", "text": "\n\n"}
+                    msgs.append({"role": "assistant", "content": "".join(content)})
+                    msgs.append({"role": "user", "content": "(SmarkV ran the file after your changes and it still "
+                                 "fails:\n" + "\n".join(f"{n}: {e}" for n, e in failing) + "\nDon't stop yet: find "
+                                 "the cause, fix it in the file with edit_file, and run it again.)"})
+                    continue
+                for name, ok, err in _check_edited(edited, originals):
+                    yield {"type": "content", "text": f"\n\n**Checked by SmarkV:** ran {name} after the changes: "
+                                                      + (f"it runs without errors ✓ ({err})" if ok and err else
+                                                         "it runs without errors ✓" if ok else
+                                                         f"still not right: {err.split(chr(10))[0]}")}
             break
         ids = [c["id"] or f"call_{rnd}_{i}" for i, c in enumerate(calls)]
         msgs.append({"role": "assistant", "content": "".join(content), "tool_calls": [
@@ -575,7 +659,37 @@ def _stream_tools(server, msgs, level, tools, images_ok: bool = False) -> Iterat
             for i, c in zip(ids, calls)]})
         pictures = []
         for call_id, c in zip(ids, calls):
-            r = _run_tool(c, images_ok)
+            if c["name"] in ("edit_file", "write_file"):
+                try:
+                    p0 = str(json.loads(c["arguments"] or "{}").get("path", ""))
+                except ValueError:
+                    p0 = ""
+                if p0.lower().endswith(".py") and p0 not in originals:
+                    originals[p0] = file_tools.read_python(p0).get("text", "")
+            key = loops.ActionGuard.key(c["name"], c["arguments"], _call_state(c))
+            earlier = actions.before(key)
+            if earlier is not None:
+                # The same call with nothing changed gives the same result: don't run it again.
+                r = {"output": earlier + "\n\n[Note from SmarkV: you already made exactly this call and nothing has "
+                                       "changed, so this is the same result. Do something different, or answer with "
+                                       "what you have.]", "code": "", "ok": False,
+                     "label": "Same as before: not repeated"}
+            else:
+                r = _run_tool(c, images_ok)
+                note = actions.after(key, r["output"], r.get("ok", False))
+                if note:
+                    r = {**r, "output": r["output"] + note}
+            if c["name"] in ("edit_file", "write_file") and r.get("ok"):
+                try:
+                    path = str(json.loads(c["arguments"] or "{}").get("path", ""))
+                except ValueError:
+                    path = ""
+                if path.lower().endswith(".py"):
+                    edited.add(path)
+            nudge = _stuck_note(c, r, runs)
+            if nudge:
+                stuck = True
+                r = {**r, "output": r["output"] + nudge}
             yield {"type": "tool", "name": c["name"], "code": r["code"], "output": r["output"][:4000], "ok": r["ok"],
                    "label": r.get("label", "")}
             msgs.append({"role": "tool", "tool_call_id": call_id, "content": r["output"]})
@@ -592,14 +706,160 @@ def _stream_tools(server, msgs, level, tools, images_ok: bool = False) -> Iterat
     yield st
 
 
+EDIT_TOOLS = {"open_file", "edit_file", "write_file"}
+
+
+def _loop_status(ev: dict) -> dict:
+    if ev.get("final"):
+        return {"type": "status", "text": f"Stopped: {ev['reason']}."}
+    return {"type": "status", "text": f"SmarkV stopped it: {ev['reason']}. Asking for its best answer now."}
+
+
+def _call_state(call: dict) -> str:
+    """What a repeated call depends on: the file it reads or runs (changed since? then it's not a repeat)."""
+    import os
+
+    try:
+        args = json.loads(call["arguments"] or "{}")
+    except ValueError:
+        return ""
+    target = args.get("path") or args.get("folder") or ""
+    if not target or call["name"] in ("edit_file", "write_file"):
+        return str(time.monotonic()) if call["name"] in ("edit_file", "write_file") else ""
+    try:
+        st = os.stat(file_tools.from_windows(str(target)))
+        return f"{st.st_mtime_ns}:{st.st_size}"
+    except OSError:
+        return ""
+HISTORY_BUDGET = 36000  # characters of conversation (~11k tokens) before old tool results are shortened
+KEEP_FULL = 3           # the newest tool results always stay whole
+
+
+def _compact(msgs: list[dict], budget: int = HISTORY_BUDGET) -> list[dict]:
+    """Shorten old tool results when the conversation gets long. Measured: fixing a file took ~25 rounds, each with a
+    whole-file read or a test run, and the request outgrew the brain's 16k-token context (HTTP 400)."""
+    def size(m):
+        c = m.get("content")
+        n = len(c) if isinstance(c, str) else sum(len(str(p.get("text", ""))) for p in c or [] if isinstance(p, dict))
+        return n + sum(len(t["function"]["arguments"]) for t in m.get("tool_calls") or [])
+    total = sum(size(m) for m in msgs)
+    if total <= budget:
+        return msgs
+    tool_idx = [i for i, m in enumerate(msgs) if m["role"] == "tool"]
+    out = list(msgs)
+    for i in tool_idx[:-KEEP_FULL]:
+        c = out[i]["content"]
+        if isinstance(c, str) and len(c) > 400:
+            total -= len(c) - 300
+            out[i] = {**out[i], "content": c[:300] + "\n[... older result shortened to save room: run or open it "
+                                                     "again if you need it]"}
+        if total <= budget:
+            break
+    return out
+MAX_FIX_CONTINUES = 3  # times SmarkV sends "it still fails" back before letting the answer end
+
+
+def _code_facts(text: str) -> tuple[int, list[str], str]:
+    """(number of assert checks, names defined twice at the top level, the `if __name__ == "__main__"` block)."""
+    import ast
+
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return -1, [], ""
+    asserts = sum(isinstance(n, ast.Assert) for n in ast.walk(tree))
+    seen, twice = set(), []
+    for n in tree.body:
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if n.name in seen and n.name not in twice:
+                twice.append(n.name)
+            seen.add(n.name)
+    main = ""
+    for n in tree.body:
+        if isinstance(n, ast.If) and "__main__" in ast.unparse(n.test):
+            main = ast.get_source_segment(text, n) or ""
+    return asserts, twice, main
+
+
+def _check_edited(paths: set[str], originals: dict[str, str]) -> list[tuple[str, bool, str]]:
+    """Run each edited Python file in the sandbox and look for broken edits: (name, ok, what's wrong).
+    Measured: the brain once pasted a second copy of the whole module into the file and replaced the tests with
+    comments and `pass`, so it "ran without errors" with nothing tested."""
+    out = []
+    for path in sorted(paths):
+        f = file_tools.read_python(path)
+        if not f["ok"]:
+            continue
+        asserts, twice, _ = _code_facts(f["text"])
+        before, _, main_before = _code_facts(originals.get(path, ""))
+        problems = []
+        if before > 0 and asserts < before:
+            problems.append(f"the tests were changed: {before - asserts} of its {before} assert checks are gone. "
+                            "Don't change the tests: put this original test block back exactly, then fix the "
+                            f"code instead:\n```python\n{main_before}\n```" if main_before else
+                            f"the tests were changed: {before - asserts} of its {before} assert checks are gone")
+        if twice:
+            problems.append("these are now defined twice (a second copy was pasted in): " + ", ".join(twice)
+                            + ". Remove the old copy so each is defined once.")
+        r = run_python(f["text"])
+        if not r.ok:
+            problems.insert(0, ((r.stderr or r.stdout or "").strip().splitlines() or ["it failed"])[-1][:300])
+        note = "; ".join(problems) if problems else (f"its {asserts} assert checks pass" if asserts > 0 else "")
+        out.append((f["name"], not problems, note))
+    return out
+
+
+def _stuck_note(call: dict, result: dict, runs: dict) -> str:
+    """Running a user's file again while it hasn't changed gives the same failure: say so, and say what to do.
+    Measured: asked to fix a file, the brain ran it 14 times in a row and never called edit_file."""
+    if call["name"] != "run_python" or result.get("ok"):
+        return ""
+    try:
+        path = json.loads(call["arguments"] or "{}").get("path")
+    except ValueError:
+        return ""
+    if not path:
+        return ""
+    f = file_tools.read_python(str(path))
+    key = f.get("text")  # not the output: it names a fresh temporary folder every run
+    same = runs.get(path) == key
+    runs[path] = key
+    if not same:
+        return ""
+    return ("\n\n[Note from SmarkV: the file has not changed since your last run, so it fails the same way. Running it "
+            "again won't help, and code you pass to run_python runs after the file, so it can't fix it. Now fix the "
+            "causes you found in the file with edit_file (old text copied exactly from the file; one call per change, "
+            "several calls are fine). Running Python comes back after you've changed the file.]")
+
+
 def _run_tool(call: dict, images_ok: bool = False) -> dict:
     """Run one tool call. Returns {"output", "code", "ok", "label"} and, for a picture, "image"."""
     try:
         args = json.loads(call["arguments"] or "{}")
     except ValueError:
         return {"output": f"The arguments for {call['name']} were not valid JSON.", "code": "", "ok": False}
+    if mcp.is_mcp_tool(call["name"]):
+        text, ok = mcp.manager().call(call["name"], args if isinstance(args, dict) else {})
+        server_tool = call["name"][len(mcp.PREFIX):].replace("__", ": ", 1)
+        return {"output": text, "code": json.dumps(args, ensure_ascii=False)[:2000], "ok": ok,
+                "label": f"Used {server_tool}" + ("" if ok else " (failed)")}
+    if call["name"] == "write_file":
+        r = file_tools.write_file(str(args.get("path", "")), str(args.get("content", "")), bool(args.get("overwrite")))
+        return {"output": r["text"], "code": str(args.get("content", ""))[:4000], "ok": r["ok"],
+                "label": (f"Saved {Path(r['path']).name}" if r["ok"] else "Couldn't save a file")}
+    if call["name"] == "edit_file":
+        r = file_tools.edit_file(str(args.get("path", "")), str(args.get("old", "")), str(args.get("new", "")))
+        return {"output": r["text"], "code": str(args.get("new", ""))[:4000], "ok": r["ok"],
+                "label": (f"Changed {Path(r['path']).name}" if r["ok"] else "Couldn't change a file")}
     if call["name"] == "run_python":
-        code = args.get("code", "")
+        code = str(args.get("code", "") or "")
+        if args.get("path"):  # one of the user's files, run as the main program (tests and all)
+            f = file_tools.read_python(str(args["path"]))
+            if not f["ok"]:
+                return {"output": f["text"], "code": code, "ok": False, "label": "Couldn't run that file"}
+            r = run_python(f["text"] + ("\n\n" + code if code.strip() else ""))
+            return {"output": r.for_model(), "code": code or f"# ran {f['name']}", "ok": r.ok,
+                    "label": f"Ran {f['name']}" + ("" if r.ok else ": it failed")}
         if not code.strip():
             return {"output": "No code given.", "code": "", "ok": False}
         r = run_python(code)
@@ -644,13 +904,13 @@ def _run_tool(call: dict, images_ok: bool = False) -> dict:
 def _attempt(server, msgs, level, seed: int, cancel: threading.Event, progress: list, i: int) -> dict:
     """One Max attempt, streamed so it can be stopped between tokens (e.g. the user left)."""
     reasoning, content, timings = [], [], {}
-    for ev in server.stream(msgs, thinking=True, max_tokens=level.max_tokens,
+    for ev in loops.guarded(server, msgs, thinking=True, max_tokens=level.max_tokens,
                             temperature=level.temperature, seed=seed):
         if cancel.is_set():
             break  # leaving the loop closes the stream: the engine stops this attempt
         if ev["type"] == "timings":
             timings = ev
-        else:
+        elif ev["type"] in ("thinking", "content"):
             (reasoning if ev["type"] == "thinking" else content).append(ev["text"])
             progress[i] += 1
     return {"content": "".join(content), "reasoning": "".join(reasoning), "timings": timings}

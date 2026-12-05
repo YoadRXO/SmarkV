@@ -101,7 +101,7 @@ def register(a: Adapter, make_active: bool = True) -> None:
 def run(gov, kb: KnowledgeBase, *, file_ids: list[int] | None = None, data_file: Path | None = None,
         max_passages: int = 40, per_passage: int = 3, epochs: float = 3.0,
         cancel: Callable[[], bool] | None = None, name_prefix: str = "personal",
-        activate: bool = True) -> Iterator[dict]:
+        activate: bool = True, lr: float = 2e-4) -> Iterator[dict]:
     """The whole "Train" button. Yields progress events; raises env.TrainerError / ValueError on failure."""
     if not env.status().ready:
         raise env.TrainerError("The trainer isn't installed yet. Run `smarkv train setup` first.")
@@ -151,7 +151,7 @@ def run(gov, kb: KnowledgeBase, *, file_ids: list[int] | None = None, data_file:
         gov.stop_voice()
         yield {"event": "status", "text": f"Training on {examples} examples (the chat is paused meanwhile)..."}
         result: dict = {}
-        for ev in env.train(run_dir / "data.jsonl", run_dir / "adapter", epochs=epochs, cancel=cancel):
+        for ev in env.train(run_dir / "data.jsonl", run_dir / "adapter", epochs=epochs, lr=lr, cancel=cancel):
             if ev.get("event") == "done":
                 result = ev
             yield ev

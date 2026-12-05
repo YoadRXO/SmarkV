@@ -50,6 +50,10 @@ smarkv voice transcribe memo.wav   # speech to text (web chat: 🎤, and 🔊 to
 smarkv video "waves crashing on rocks at sunset"   # 2s clip, ~7 minutes (experimental)
 smarkv research eval            # score a setup: accuracy per category + speed (research history to compare)
 smarkv research hybrid          # how fast with less RAM (SSD), less GPU, or CPU only
+smarkv research teach --hard --code --probe --hours 2 --train   # make the fast model smarter (verified data)
+python scripts/night_train.py --hours 6.5   # a whole night: data, train, test 3x, keep only a real winner
+smarkv mcp add github -e GITHUB_TOKEN=... -- npx -y @modelcontextprotocol/server-github   # the brain gets its tools
+smarkv mcp test                 # start the MCP servers and list their tools (config: ~/.smarkv/mcp.json)
 smarkv ask -l deep "prove that √2 is irrational"
 smarkv doctor                   # what can this computer do?
 smarkv models list              # models, installed or not, and if they fit

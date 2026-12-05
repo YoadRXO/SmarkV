@@ -616,6 +616,7 @@ def research_eval(
     personal: bool = typer.Option(False, "--personal", help="Test your personal model"),
     category: str = typer.Option(None, help="Only one category (math, facts, reasoning, hebrew, code)"),
     label: str = typer.Option("", help="A name for this run in the history"),
+    runs: int = typer.Option(1, help="Repeat and average (answers vary a little from run to run)"),
 ) -> None:
     """Score a setup on the built-in benchmark (answers checked by code, not by a model)."""
     from smarkv.engine.governor import Governor
@@ -626,14 +627,22 @@ def research_eval(
         console.print(f"[red]No items in category {category!r}. Categories: {', '.join(evalset.CATEGORIES)}[/]")
         raise typer.Exit(1)
     gov = Governor(idle_unload_s=0)
+    scores = []
     try:
-        s = evaluate.run(gov, level, personal, items, label, on_item=lambda r: console.print(
-            f"{'[green]✓[/]' if r.correct else '[red]✗[/]'} {r.id:4} {r.seconds:5.1f}s", highlight=False))
+        for k in range(runs):
+            s = evaluate.run(gov, level, personal, items, label + (f" #{k + 1}" if runs > 1 else ""),
+                             on_item=lambda r: console.print(
+                                 f"{'[green]✓[/]' if r.correct else '[red]✗[/]'} {r.id:4} {r.seconds:5.1f}s",
+                                 highlight=False))
+            scores.append(s["accuracy"])
+            console.print(f"\n[bold]{s['label']}: {s['accuracy']:.1%}[/] of {s['items']} · "
+                          + " · ".join(f"{c} {v:.0%}" for c, v in s["by_category"].items())
+                          + f" · {s['avg_seconds']}s per question · {s['avg_tokens_per_sec']} words/sec")
     finally:
         gov.shutdown()
-    console.print(f"\n[bold]{s['label']}: {s['accuracy']:.0%}[/] of {s['items']} · "
-                  + " · ".join(f"{c} {v:.0%}" for c, v in s["by_category"].items())
-                  + f" · {s['avg_seconds']}s per question · {s['avg_tokens_per_sec']} words/sec")
+    if runs > 1:
+        console.print(f"[bold]Average of {runs} runs: {sum(scores) / len(scores):.1%}[/] "
+                      f"({', '.join(f'{x:.1%}' for x in scores)})")
 
 
 @research_app.command("hybrid")
@@ -679,6 +688,10 @@ def research_teach(
     train: bool = typer.Option(False, "--train", help="Then train the fast model on all verified examples"),
     epochs: float = typer.Option(2.0),
     math: bool = typer.Option(False, "--math", help="Only math questions (each answer checked with Python)"),
+    hard: bool = typer.Option(False, "--hard", help="Add harder multi-step problems (each checked with Python)"),
+    code: bool = typer.Option(False, "--code", help="Add programming tasks (each answer's code run against tests)"),
+    probe: bool = typer.Option(False, "--probe", help="The small model tries first; skip what it already knows"),
+    lr: float = typer.Option(2e-4, help="Learning rate for --train"),
 ) -> None:
     """Make the fast model smarter: the brain writes answers to human-checked Hebrew questions (HeQ) and its own
     topic questions; only answers that pass every check are kept (two answers agree, two strict reviews, Python
@@ -690,7 +703,7 @@ def research_teach(
 
     gov = Governor(idle_unload_s=0)
     try:
-        for ev in teach.build(gov, target=examples, hours=hours, math=math):
+        for ev in teach.build(gov, target=examples, hours=hours, math=math, hard=hard, probe_small=probe, code=code):
             if ev["event"] == "status":
                 console.print(f"[dim]{ev['text']}[/]")
             elif ev["event"] == "item":
@@ -698,13 +711,14 @@ def research_teach(
                 console.print(f"{ev['n']:4}/{ev['of']} {ev['source']:6} {ev['seconds']:5.0f}s kept {ev['kept']:4} {mark}",
                               highlight=False)
             elif ev["event"] == "done":
-                console.print(f"\n[bold]{ev['kept']} verified examples[/] in {ev['file']}. Rejected: "
+                console.print(f"\n[bold]{ev['kept']} verified examples[/] ({ev['new']} new, {ev['skipped']} skipped: "
+                              f"the small model knew them) in {ev['file']}. Rejected: "
                               + ", ".join(f"{k} {v}" for k, v in sorted(ev["reasons"].items(), key=lambda x: -x[1])))
         if train:
             kb = KnowledgeBase()
             try:
                 a = _train_events(personal.run(gov, kb, data_file=teach.home() / "verified.jsonl", epochs=epochs,
-                                               name_prefix="smarter", activate=False))
+                                               name_prefix="smarter", activate=False, lr=lr))
             finally:
                 kb.close()
             console.print(f"[green]✓ {a['name']}[/] (not active). Compare: "
@@ -734,6 +748,120 @@ def research_history() -> None:
         t.add_row(r["time"], r["label"], f"{r['accuracy']:.0%}", pct("math"), pct("facts"), pct("reasoning"),
                   pct("hebrew"), pct("code"), str(r["avg_seconds"]), str(r["avg_tokens_per_sec"]))
     console.print(t)
+
+
+# --- MCP -----------------------------------------------------------------------------
+
+mcp_app = typer.Typer(help="MCP servers: tools SmarkV's brain connects to by itself (GitHub, databases, notes...).",
+                      no_args_is_help=True)
+app.add_typer(mcp_app, name="mcp")
+
+
+@mcp_app.command("list")
+def mcp_list() -> None:
+    """The MCP servers in ~/.smarkv/mcp.json."""
+    from smarkv.tools import mcp
+
+    servers = mcp.load_config()
+    if not servers:
+        console.print(f"No MCP servers yet. Add one: [bold]smarkv mcp add NAME -- COMMAND ARGS...[/] or "
+                      f"[bold]smarkv mcp add NAME --url URL[/], or paste a Claude Desktop config into {mcp.config_path()}")
+        return
+    for name, c in servers.items():
+        what = c.get("url") or " ".join([c.get("command", "?"), *map(str, c.get("args", []))])
+        off = " [dim](off)[/]" if c.get("enabled", True) is False else ""
+        console.print(f"[bold]{name}[/]{off}: {what}", highlight=False)
+
+
+@mcp_app.command("add", context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
+def mcp_add(ctx: typer.Context, name: str,
+            url: str = typer.Option("", help="A remote server (Streamable HTTP)"),
+            env: list[str] = typer.Option([], "--env", "-e", help="KEY=VALUE for the server program"),
+            header: list[str] = typer.Option([], "--header", "-H", help="'Name: value' for a remote server")) -> None:
+    """Add a server: `smarkv mcp add github -e GITHUB_TOKEN=... -- npx -y @modelcontextprotocol/server-github`."""
+    from smarkv.tools import mcp
+
+    servers = mcp.load_config()
+    if url:
+        conf = {"url": url, **({"headers": dict(h.split(":", 1) for h in header)} if header else {})}
+        conf.get("headers", {}).update({k: v.strip() for k, v in conf.get("headers", {}).items()})
+    elif ctx.args:
+        conf = {"command": ctx.args[0], "args": ctx.args[1:]}
+    else:
+        console.print("[red]Give the command after --, or --url.[/]")
+        raise typer.Exit(1)
+    if env:
+        conf["env"] = dict(e.split("=", 1) for e in env)
+    servers[name] = conf
+    path = mcp.save_config(servers)
+    console.print(f"[green]✓[/] {name} saved in {path}. Check it: [bold]smarkv mcp test {name}[/]")
+
+
+@mcp_app.command("remove")
+def mcp_remove(name: str) -> None:
+    from smarkv.tools import mcp
+
+    servers = mcp.load_config()
+    if servers.pop(name, None) is None:
+        console.print(f"[red]No server named {name}.[/]")
+        raise typer.Exit(1)
+    mcp.save_config(servers)
+    console.print(f"[green]✓[/] removed {name}")
+
+
+@mcp_app.command("test")
+def mcp_test(name: str = typer.Argument(None, help="One server (default: all)")) -> None:
+    """Start the servers and list the tools the brain will get."""
+    from smarkv.tools import mcp
+
+    m = mcp.Manager()
+    try:
+        m.connect()
+        if not m.servers:
+            console.print("No MCP servers configured (smarkv mcp add ...).")
+        for s in m.servers.values():
+            if name and s.name != name:
+                continue
+            if s.error:
+                console.print(f"[red]✗ {s.name}[/]: {s.error}", highlight=False)
+                continue
+            console.print(f"[green]✓ {s.name}[/]: {len(s.tools)} tools", highlight=False)
+            for t in s.tools:
+                console.print(f"   {t.full_name}  [dim]{(t.description or '').splitlines()[0][:90] if t.description else ''}[/]",
+                              highlight=False)
+    finally:
+        m.close()
+
+
+# --- logs ----------------------------------------------------------------------------
+
+@app.command("logs")
+def logs_cmd(n: int = typer.Option(10, "-n", help="How many chats"),
+             problems: bool = typer.Option(False, "--problems", "-p", help="Only chats where something went wrong"),
+             full: bool = typer.Option(False, "--full", help="Show whole answers and tool steps")) -> None:
+    """The latest chats from ~/.smarkv/logs (question, steps, problems, answer). Kept on this computer only."""
+    from smarkv.engine import chatlog
+
+    recs = chatlog.recent(n, problems)
+    if not recs:
+        console.print("No chats logged yet." if not problems else "No problems logged. 🎉")
+        return
+    for r in recs:
+        d = r.get("decision") or {}
+        probs = r.get("problems") or []
+        head = f"[bold]{r['time']}[/] · {d.get('level', r.get('level_choice'))} · {r.get('model') or '-'} · {r.get('seconds')}s"
+        console.print(head + (f" · [red]{', '.join(probs)}[/]" if probs else " · [green]ok[/]"), highlight=False)
+        console.print(f"  [cyan]Q:[/] {r['question'][:300 if not full else 5000]}", highlight=False)
+        for t in r.get("tools", []):
+            mark = "[green]✓[/]" if t.get("ok") else "[red]✗[/]" if t.get("ok") is False else "·"
+            console.print(f"    {mark} {t.get('name')}: {t.get('label', '')}", highlight=False)
+            if full and t.get("output"):
+                console.print(f"      [dim]{t['output'][-300:]}[/]", highlight=False)
+        for x in r.get("loops", []) + r.get("errors", []):
+            console.print(f"    [red]! {x[:300]}[/]", highlight=False)
+        ans = r.get("answer", "")
+        console.print(f"  [cyan]A:[/] {ans if full else ans[:300] + ('...' if len(ans) > 300 else '')}\n", highlight=False)
+    console.print(f"[dim]Files: {chatlog.chats_dir()} and {chatlog.problems_file()}[/]")
 
 
 # --- voice ---------------------------------------------------------------------------

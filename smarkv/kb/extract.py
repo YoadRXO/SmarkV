@@ -48,7 +48,9 @@ def extract(path: Path) -> str:
         raise
     except Exception as e:  # broken/encrypted files: report, don't crash the app
         raise ExtractError(f"{path.name}: could not read it ({type(e).__name__}: {e})") from e
-    text = clean(text)
+    # Code and text files keep their exact spacing: indentation is part of the meaning in Python, and edit_file
+    # needs text copied exactly. (Squeezing spaces was meant for PDF/Word/HTML, where they are layout noise.)
+    text = clean_plain(text) if suffix in TEXT_SUFFIXES else clean(text)
     if not text:
         raise ExtractError(f"{path.name}: no text found (a scanned PDF needs OCR, which isn't supported yet)")
     return text
@@ -60,6 +62,12 @@ def clean(text: str) -> str:
     text = re.sub(r" *\n *", "\n", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()
+
+
+def clean_plain(text: str) -> str:
+    """Line endings and NULs only; spaces and indentation untouched (blank lines at the start and end removed)."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\x00", "")
+    return text.strip("\n").rstrip()
 
 
 def _read_text(path: Path) -> str:

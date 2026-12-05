@@ -18,7 +18,7 @@ from smarkv.kb.store import KnowledgeBase
 
 def test_text_and_hebrew_legacy_encoding(tmp_path):
     (tmp_path / "a.txt").write_text("hello\r\n\r\n\r\n\r\nworld   x", encoding="utf-8")
-    assert extract.extract(tmp_path / "a.txt") == "hello\n\nworld x"
+    assert extract.extract(tmp_path / "a.txt") == "hello\n\n\n\nworld   x", "text files keep their exact spacing"
     (tmp_path / "he.txt").write_bytes("שלום עולם".encode("cp1255"))
     assert extract.extract(tmp_path / "he.txt") == "שלום עולם"
 

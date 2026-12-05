@@ -20,7 +20,8 @@ MATH_WORDS = re.compile(
 MATH_SYMBOLS = re.compile(r"\d\s*[-+*/^%]\s*\d|[=∑∫√π]|\\frac|\\sum|\$[^$]+\$")
 CODE_WORDS = re.compile(
     r"\b(python|javascript|typescript|java|c\+\+|c#|rust|golang|sql|regex|bash|html|css|function|class|method|"
-    r"bug|traceback|exception|compile|refactor|unit test|api|json|script|algorithm|code)\b"
+    r"bugs?|debug|traceback|exception|compile|refactor|unit tests?|api|json|script|algorithm|code)\b"
+    r"|\.(py|js|ts|tsx|jsx|java|cpp|hpp|cs|go|rs|rb|php|sh|sql|kt|swift|lua|ino)\b"  # a code file's name
     r"|(קוד|פונקציה|מחלקה|באג|שגיאה|סקריפט|אלגוריתם|תוכנית)",
     re.IGNORECASE)
 CODE_SYNTAX = re.compile(r"```|\bdef |\bclass \w+|#include|=>|\bimport \w+|;\s*$|\bfunction\s*\w*\(", re.MULTILINE)
@@ -29,7 +30,14 @@ SYSTEM_HINTS = {
     "math": ("You have a run_python tool. For any calculation beyond simple mental arithmetic, compute it with "
              "run_python instead of guessing, and check your final result with it. Then give the answer clearly."),
     "code": ("You have a run_python tool. When you write Python that can be run, test it with run_python "
-             "(include a few example calls) and fix it if it fails, before giving your final answer."),
+             "(include a few example calls) and fix it if it fails, before giving your final answer. "
+             "When the user asks you to fix code in one of their files, do the whole job yourself, don't stop at a "
+             "report: open the file, run it (run_python with its path) to see what fails, fix the cause in the file "
+             "with edit_file (old text copied exactly from the file), run it again, and repeat until it works. "
+             "Read the whole file for other bugs too, not only the first error. Change only what's wrong, with small "
+             "edits: never paste a second copy of the file into it, and never change, remove or comment out its "
+             "tests (asserts) unless the user asks: the tests decide what is right, fix the code to pass them. "
+             "Finish by saying what you changed and the final test result."),
 }
 
 
@@ -61,4 +69,8 @@ def route(messages: list[dict]) -> Route:
         return Route("code", "programming")
     if math:
         return Route("math", "math")
+    # A follow-up ("now fix all of those") continues a conversation about code: still code.
+    earlier = [text_of(m["content"]) for m in messages[:-1] if m["role"] == "user"][-3:]
+    if any(CODE_SYNTAX.search(t) or CODE_WORDS.search(t) for t in earlier):
+        return Route("code", "programming (earlier in the conversation)")
     return Route("general", "")

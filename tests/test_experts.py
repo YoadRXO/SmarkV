@@ -94,8 +94,9 @@ def test_tool_rounds_are_capped():
     class Loop(ToolServer):
         def stream(self, msgs, *, tools=None, **kw):
             self.rounds.append(bool(tools))
-            if tools:
-                yield {"type": "tool_call", "id": "", "name": "run_python", "arguments": '{"code": "print(1)"}'}
+            if tools:  # a different program every round: not a repeat, so only the round cap stops it
+                n = len(self.rounds)
+                yield {"type": "tool_call", "id": "", "name": "run_python", "arguments": f'{{"code": "print({n})"}}'}
             else:
                 yield {"type": "content", "text": "done"}
     gov = FakeGov()
@@ -103,6 +104,22 @@ def test_tool_rounds_are_capped():
     evs = list(chat.run(gov, [{"role": "user", "content": "compute 2+2"}], "normal"))
     assert gov.server.rounds == [True] * chat.MAX_TOOL_ROUNDS + [False]
     assert evs[-1]["type"] == "stats"
+
+
+def test_the_same_call_again_and_again_is_stopped():
+    class Same(ToolServer):
+        def stream(self, msgs, *, tools=None, **kw):
+            self.rounds.append(bool(tools))
+            if tools:
+                yield {"type": "tool_call", "id": "", "name": "run_python", "arguments": '{"code": "print(1)"}'}
+            else:
+                yield {"type": "content", "text": "done"}
+    gov = FakeGov()
+    gov.server = Same()
+    evs = list(chat.run(gov, [{"role": "user", "content": "compute 2+2"}], "normal"))
+    assert gov.server.rounds == [True] * 4 + [False], "run once, 3 repeats answered from memory, then it must answer"
+    labels = [e.get("label") for e in evs if e["type"] == "tool"]
+    assert labels.count("Same as before: not repeated") == 3
 
 
 def test_bad_tool_calls_are_answered_not_crashed():
